@@ -121,7 +121,6 @@ function renderCard(list, offer) {
     add(left, 'strong', offer.currency === 'TRY' && Compare.price(offer.price) ? TRY.format(offer.price) : 'Fiyat · Bilgi mevcut değil', 'price');
     const variant = Object.values(offer.variantAttributes ?? {}).filter(Boolean);
     add(left,'p','Varyant · ' + (variant.join(' / ') || 'Bilgi mevcut değil'), 'variant-line');
-    if (offer.directSellerLink === false) add(left,'p','Ortak ürün bağlantısı — açılan sayfada "Diğer Satıcılar" bölümünden bu satıcıyı seçin.', 'seller-note');
     add(left, 'p', 'Satıcı · ' + (offer.sellerName ?? 'Bilgi mevcut değil'), 'seller-line');
     add(left, 'p', 'Satıcı puanı · ' + rating(offer.sellerRating), 'metric-line');
     add(left, 'p', 'Ürün puanı · ' + rating(offer.productRating), 'metric-line');
@@ -219,11 +218,13 @@ async function search(site, query) {
     const family = Compare.iphoneFamily(reference.title);
     const categoryQuery = reference.category === 'clothing' ?
       [reference.brand,Compare.clothingName(reference).split(' ').slice(0,5).join(' '),attributes.color].filter(Boolean).join(' ') :
-      family && attributes.storage ? family + ' ' + attributes.storage.replace(/(gb|tb)$/,' $1') :
+      family && attributes.storage ? [family,attributes.storage.replace(/(gb|tb)$/,' $1'),attributes.color].filter(Boolean).join(' ') :
       [query.split(/\s+/).slice(0,7).join(' '),attributes.amount,attributes.size,attributes.color].filter(Boolean).join(' ');
+    const coloredQuery = attributes.color && !Compare.clean(query).includes(Compare.clean(attributes.color))
+      ? query + ' ' + attributes.color : null;
     const queries = new Map();
     for (const term of [Compare.gtin(reference.gtin)?.replace(/^0(?=\d{13}$)/,''),reference.mpn,
-      model && [reference.brand,model].filter(Boolean).join(' '),query,categoryQuery]) {
+      model && [reference.brand,model].filter(Boolean).join(' '),coloredQuery,query,categoryQuery]) {
       if (term && !queries.has(Compare.clean(term))) queries.set(Compare.clean(term),term);
     }
     const lists = [];

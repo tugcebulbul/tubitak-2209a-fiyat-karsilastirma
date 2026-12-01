@@ -366,14 +366,16 @@ globalThis.Sites = (() => {
       const quotes = [];
       for (const item of Array.isArray(product.listings) ? product.listings : []) {
         const price = item.prices?.[0];
-        const sellerId = item.merchantId ?? item.merchantInfo?.id ?? item.merchantInfo?.urlPostfix;
+        const slug = item.merchantInfo?.urlPostfix;
+        const sellerId = slug ?? item.merchantId ?? item.merchantInfo?.id;
         if (item.isSalable !== true || item.isBundle || !sellerId || !item.merchantName || price?.currency !== 0 ||
             !Compare.price(price.value) || Compare.price(price.formattedPrice) !== price.value) continue;
         const link = new URL(url.origin + url.pathname);
+        if (slug) link.searchParams.set('magaza', slug);
         const score = rating(item.merchantInfo?.ratingSummary?.lifetimeRating,10);
         const source = 'Hepsiburada · kayıtlı satıcı teklifi';
         quotes.push({sellerId,sourceOfferId:item.listingId ?? null,sellerName:item.merchantName,
-          price:price.value,rawPrice:price.formattedPrice,currency:'TRY',sellerRating:score,productUrl:link.href,directSellerLink:false,
+          price:price.value,rawPrice:price.formattedPrice,currency:'TRY',sellerRating:score,productUrl:link.href,directSellerLink:Boolean(slug),
           fieldSource:{price:source,sellerName:source,...(score ? {sellerRating:source} : {})}});
       }
       return {price:current.value,rawPrice:current.formattedPrice,sellerName:seller.name,
