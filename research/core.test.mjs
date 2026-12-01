@@ -345,3 +345,30 @@ test('Yerel servis durumu ve API anahtarı olmadan güvenli kapanış', {timeout
     assert.equal(unconfigured.status,503);
   } finally { service.kill(); }
 });
+
+test('Binlik noktalı JSON-LD fiyatı bozulmaz, çelişen DOM veya aynı öncelikli fiyat elenir', () => {
+  assert.equal(Compare.price('54.499'),54499);
+  assert.equal(Compare.price('1299.000'),1299);
+  assert.equal(Compare.price('1,299.90'),1299.9);
+  const url = 'https://www.hepsiburada.com/atlas-telefon-m1-128-gb-siyah-p-HB123';
+  const product = {'@type':'Product',name:'Atlas Telefon M1 128 GB Siyah',brand:'Atlas',mpn:'M1',
+    offers:[
+      {'@type':'Offer',price:'54.499',priceCurrency:'TRY',seller:{name:'Satıcı 1'},url:url + '?magaza=s1'},
+      {'@type':'Offer',price:'54999.000',priceCurrency:'TRY',seller:{name:'Satıcı 2'},url:url + '?magaza=s2'}
+    ]};
+  const quoteDoc = {querySelector:() => null,querySelectorAll:selector => selector.startsWith('script') ? [{textContent:JSON.stringify(product)}] : []};
+  const extracted = Sites.extract(quoteDoc,url);
+  assert.deepEqual(extracted.sellerQuotes.map(quote => quote.price),[54499,54999]);
+  const singleProduct = {'@type':'Product',name:'Atlas Telefon M1 128 GB Siyah',brand:'Atlas',mpn:'M1',
+    offers:{'@type':'Offer',price:54499,priceCurrency:'TRY',seller:{name:'Satıcı A'}}};
+  const conflictDoc = {
+    querySelector:selector => selector === '[data-test-id="price-current-price"]' ? {textContent:'1.200,00 TL',getAttribute:() => null} : null,
+    querySelectorAll:selector => selector.startsWith('script') ? [{textContent:JSON.stringify(singleProduct)}] : []
+  };
+  assert.equal(Sites.extract(conflictDoc,url).price,null);
+  const reference = {...pairs[0].left,price:55000,currency:'TRY',sourceSite:'Trendyol',productUrl:'https://www.trendyol.com/atlas/m1-p-1'};
+  const alt1 = {...reference,sourceSite:'n11',productUrl:'https://www.n11.com/urun/atlas-1',sellerName:'Mağaza X',price:999};
+  const alt2 = {...alt1,price:1000};
+  const third = {...alt1,productUrl:'https://www.n11.com/urun/atlas-2',sellerName:'Mağaza Y',price:1100};
+  assert.deepEqual(Compare.top(reference,[alt1,alt2,third]).map(item => item.price),[1100]);
+});

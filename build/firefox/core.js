@@ -7,8 +7,9 @@ globalThis.Compare = (() => {
   const price = value => {
     if (typeof value === 'number') return Number.isFinite(value) && value > 0 ? value : null;
     let raw = String(value ?? '').trim().replace(/(?:TRY|TL|₺)/gi, '').replace(/\s/g, '');
-    if (/^\d{1,3}(\.\d{3})+(,\d{1,2})?$/.test(raw)) raw = raw.replace(/\./g, '');
-    if (!/^\d+([.,]\d{1,2})?$/.test(raw)) return null;
+    if (/^\d{1,3}(\.\d{3})+(,\d{1,3})?$/.test(raw)) raw = raw.replace(/\./g, '');
+    else if (/^\d{1,3}(,\d{3})+(\.\d{1,3})?$/.test(raw)) raw = raw.replace(/,/g, '');
+    if (!/^\d+([.,]\d{1,3})?$/.test(raw)) return null;
     return price(Number(raw.replace(',', '.')));
   };
   function gtin(value) {
@@ -197,8 +198,11 @@ globalThis.Compare = (() => {
     const accepted = [];
     const priority = item => item === reference ? 3 : item.visibleTab ? 2 : item.fieldSource?.price?.startsWith('DOM') ? 1 : 0;
     const locked = [reference,...offers.filter(item => item.visibleTab)];
-    for (const offer of [...offers].sort((a,b) => priority(b) - priority(a))) {
-      if (classify(reference,offer).reason || accepted.some(item => sameOffer(item,offer))) continue;
+    const eligible = offers.filter(offer => !classify(reference,offer).reason);
+    for (const offer of eligible.sort((a,b) => priority(b) - priority(a))) {
+      if (accepted.some(item => sameOffer(item,offer))) continue;
+      if (offer !== reference && eligible.some(item => item !== offer && sameOffer(item,offer) &&
+          (priority(item) > priority(offer) || (priority(item) === priority(offer) && price(item.price) !== price(offer.price))))) continue;
       if (priority(offer) < 2 && locked.some(item => item !== offer && sameOffer(item,offer) && !price(item.price))) continue;
       accepted.push(offer);
     }

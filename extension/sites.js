@@ -184,9 +184,9 @@ globalThis.Sites = (() => {
     const base = new URL(url.origin + url.pathname);
     const variantColor = url.searchParams.get('renk');
     for (const key of ['renk','beden','size','variant','variantId']) if (url.searchParams.has(key)) base.searchParams.set(key,url.searchParams.get(key));
-    function add(name, price, score, source, link, sellerId = null, sourceOfferId = null) {
+    function add(name, price, score, source, link, sellerId = null, sourceOfferId = null, rawPrice = price) {
       if (typeof name !== 'string' || !name.trim() || !Compare.price(price)) return;
-      quotes.push({sellerName:name.trim(),price:Compare.price(price),rawPrice:String(price),currency:'TRY',sellerRating:score,
+      quotes.push({sellerName:name.trim(),price:Compare.price(price),rawPrice:String(rawPrice),currency:'TRY',sellerRating:score,
         productUrl:link ?? base.href,sellerId,sourceOfferId,directSellerLink:Boolean(link),
         fieldSource:{price:source,sellerName:source,...(score ? {sellerRating:source} : {})}});
     }
@@ -216,11 +216,11 @@ globalThis.Sites = (() => {
         } catch { continue; }
       }
       const seller = item.seller;
-      const structuredPrice = /^\d+(?:\.\d+)?$/.test(String(raw)) ? Number(raw) : raw;
+      const structuredPrice = /^\d+(?:\.\d{1,2})?$/.test(String(raw)) ? Number(raw) : raw;
       add(typeof seller === 'string' ? seller : seller?.name, structuredPrice,
         rating(seller?.aggregateRating?.ratingValue,seller?.aggregateRating?.bestRating), 'JSON-LD · satıcı teklifi',link?.href,
         seller?.identifier?.value ?? (typeof seller?.identifier === 'string' ? seller.identifier : null),
-        item.identifier?.value ?? (typeof item.identifier === 'string' ? item.identifier : null));
+        item.identifier?.value ?? (typeof item.identifier === 'string' ? item.identifier : null),raw);
     }
     const headings = [...doc.querySelectorAll('h2,h3,h4,[role="heading"],div,span,p,strong')].filter(node => {
       if (node.children.length && !node.matches('h2,h3,h4,[role="heading"]')) return false;
@@ -238,20 +238,25 @@ globalThis.Sites = (() => {
           let card = node;
           for (let depth = 0; card && card !== section && depth < 5; depth++,card = card.parentElement) {
             const content = card.textContent.trim();
-            const priceNodes = [card,...card.querySelectorAll('div,span,p,strong,b,ins')].filter(node => !node.children.length &&
+            const priceNodes = [...new Set([card,...card.querySelectorAll('div,span,p,strong,b,ins')])].filter(node => !node.children.length &&
               !node.closest('del,s,strike,[hidden],[aria-hidden="true"],[class*="old-price" i],[class*="oldPrice" i],[class*="original-price" i]') &&
-              !node.ownerDocument.defaultView?.getComputedStyle(node).textDecorationLine?.includes('line-through') &&
+              !node.ownerDocument?.defaultView?.getComputedStyle?.(node)?.textDecorationLine?.includes('line-through') &&
               /^\d[\d.,\s]*\s*(?:TL|₺)$/i.test(node.textContent.trim()) && Compare.price(node.textContent));
             const amounts = [...new Set(priceNodes.map(node => node.textContent.trim()))];
-            const names = card.querySelectorAll('a[href*="/magaza/"],a[href*="/satici/"],a[href*="/store/"],a[href*="/magaza-"],a[href*="-m-"],[data-testid="merchant-name"],[data-test-id="merchant-name"],.sellerName,.seller-name,.merchant-name,.seller-name-text,[class*="merchantName" i],[class*="sellerName" i]' +
-              (site.name === 'n11' ? ',.titleAndPointWrapper .name' : ''));
-            if (amounts.length !== 1 || /sepette|taksit|kuponla|stokta yok/i.test(content)) continue;
+            const names = card.querySelectorAll('a[href*="/magaza/"],a[href*="/satici/"],a[href*="/store/"],a[href*="/magaza-"],a[href*="-m-"],[data-testid="merchant-name"],[data-test-id="merchant-name"],.sellerName,.seller-name,.merchant-name,.seller-name-text,[class*="merchantName" i],[class*="sellerName" i]');
+            if (amounts.length !== 1 || /\b(sepette|taksit|kupon|kuponla|stokta yok|kazanc|pesin|aylik|kargo bedava|ek indirim|plus ile|premium)\b/i.test(Compare.clean(content))) continue;
             let merchantLink;
+            let conflictingProductLink = false;
             for (const anchor of [card,...card.querySelectorAll('a[href]')]) {
               const href = anchor.getAttribute?.('href');
               if (!href) continue;
               try {
                 const target = new URL(href,url);
+                if (siteOf(target) === site && site.product.test(target.pathname) &&
+                    target.pathname.replace(/\/$/,'') !== url.pathname.replace(/\/$/,'')) {
+                  conflictingProductLink = true;
+                  break;
+                }
                 if (siteOf(target) !== site || target.pathname !== url.pathname ||
                     !['merchantId','magaza'].some(key => target.searchParams.has(key))) continue;
                 const color = target.searchParams.get('renk');
@@ -266,7 +271,7 @@ globalThis.Sites = (() => {
             }
             const labels = [...names].map(entry => entry.textContent.trim()).filter(Boolean);
             const name = labels[0];
-            if (new Set(labels.map(Compare.clean)).size > 1) continue;
+            if (conflictingProductLink || new Set(labels.map(Compare.clean)).size > 1) continue;
             if (!name || Compare.clean(name) === Compare.clean(product.name)) continue;
             const score = sellerScoreFromText(text(card,site.sellerScore.concat(['.merchant-rating','.seller-score','[class*="merchantRating" i]','[class*="sellerRating" i]'])),site);
             add(name,amounts[0],score,'DOM · diğer satıcılar',merchantLink);
@@ -300,6 +305,14 @@ globalThis.Sites = (() => {
     return label && !/^(magazaya git|magazayi gor|magazayi ziyaret et)$/.test(Compare.clean(label))
       ? {name:label,score:null} : null;
   }
+  function isInvalidPriceNode(node) {
+    if (!node) return true;
+    if (node.closest?.('del,s,strike,[hidden],[aria-hidden="true"],[class*="old-price" i],[class*="oldPrice" i],[class*="original-price" i]')) return true;
+    const style = node.ownerDocument?.defaultView?.getComputedStyle?.(node);
+    if (style?.visibility === 'hidden' || style?.textDecorationLine?.includes('line-through')) return true;
+    const priceBox = node.closest?.('button.price,[data-testid="normal-price"],.campaign-price--variant-common-price,.price-wrapper,.finalPriceWrapper,[class*="installment" i],[class*="coupon" i],[class*="campaign" i]');
+    return /\b(taksit|kupon|sepette|kazanc|pesin|aylik|plus ile|premium ile|indirim kodu)\b/.test(Compare.clean(priceBox?.textContent ?? node.textContent));
+  }
   function activePurchase(doc, cart, site) {
     if (cart.closest?.('[disabled],[aria-disabled="true"]')) return null;
     const area = purchaseArea(doc,cart);
@@ -307,35 +320,32 @@ globalThis.Sites = (() => {
     if (!heading || (!area && site.name !== 'Trendyol')) return null;
     const root = area?.root ?? doc;
     const inRange = node => (heading.compareDocumentPosition(node) & 4) && (node.compareDocumentPosition(cart) & 4) &&
-      (!node.ownerDocument.defaultView || node.getClientRects().length) && !node.closest('del,s,strike,[hidden],[aria-hidden="true"]');
+      (!node.ownerDocument?.defaultView || node.getClientRects().length) && !node.closest('del,s,strike,[hidden],[aria-hidden="true"]');
     const otherSellers = [...root.querySelectorAll('h2,h3,h4,div,span,p,strong')].find(node => !node.children.length &&
       /^(?:urunun )?diger (?:saticilar|saticilari|magazalar)$/.test(Compare.clean(node.textContent)) && inRange(node));
     const mainArea = node => inRange(node) && (!otherSellers || (node.compareDocumentPosition(otherSellers) & 4));
-    const usable = node => {
-      if (!mainArea(node) || node.closest('[class*="old-price" i],[class*="oldPrice" i],[class*="original-price" i]')) return false;
-      const style = node.ownerDocument.defaultView?.getComputedStyle(node);
-      const box = node.closest('button.price,.campaign-price--variant-common-price,.price-wrapper,.finalPriceWrapper');
-      return style?.visibility !== 'hidden' && !style?.textDecorationLine?.includes('line-through') &&
-        !/\b(taksit|kupon|sepette|kazanc)\b|plus ile/.test(Compare.clean(box?.textContent ?? node.textContent));
-    };
-    const group = site.prices.map(selector => ({selector,nodes:[...root.querySelectorAll(selector)]
-      .filter(node => usable(node) && Compare.price(node.textContent))})).find(item => item.nodes.length);
-    if (group && new Set(group.nodes.map(node => Compare.price(node.textContent))).size > 1) return null;
-    const explicit = group?.nodes[0];
+    const usable = node => mainArea(node) && !isInvalidPriceNode(node);
+    const groups = site.prices.map(selector => ({selector,nodes:[...root.querySelectorAll(selector)]}));
+    const first = groups.map(group => ({...group,nodes:group.nodes.filter(node => usable(node) && Compare.price(node.textContent))}))
+      .find(group => group.nodes.length);
+    const ambiguous = first && new Set(first.nodes.map(node => Compare.price(node.textContent))).size > 1;
+    const explicit = !ambiguous && first?.nodes[0];
     const plain = [...root.querySelectorAll('span,div,strong,b,p,ins')].filter(node => !node.children.length && usable(node) &&
       /^\d[\d.,\s]*(?:TL|₺)$/i.test(node.textContent.trim()) && Compare.price(node.textContent));
     const uniquePlainPrice = new Set(plain.map(node => Compare.price(node.textContent))).size === 1;
-    const rawPrice = (explicit ?? (area && uniquePlainPrice ? plain[0] : null))?.textContent.trim();
-    if (!rawPrice) return null;
+    const rawPrice = !ambiguous && (explicit || (area && uniquePlainPrice ? plain[0] : null))?.textContent.trim();
     const anchor = [...root.querySelectorAll('a[href],'+site.seller.join(','))].find(node => {
       if (!mainArea(node)) return false;
       const context = Compare.clean(node.parentElement?.textContent);
       return node.matches(site.seller.join(',')) || /^satici\b/.test(context);
     });
     const sellerName = anchor?.textContent.trim() ?? null;
-    const scoreText = anchor?.nextElementSibling?.textContent.trim();
+    const sellerScope = anchor?.parentElement;
+    const scoreText = (sellerScope?.querySelector ? text(sellerScope,site.sellerScore) : null) ??
+      anchor?.nextElementSibling?.textContent.trim();
     const sellerRating = /^(?:10|[0-9][.,][0-9]{1,2})$/.test(scoreText ?? '') ? rating(scoreText,10) : null;
-    return {price:Compare.price(rawPrice),rawPrice,sellerName,sellerRating,selector:group?.selector ?? null};
+    return {price:Compare.price(rawPrice),rawPrice:rawPrice || null,sellerName,sellerRating,
+      selector:explicit ? first.selector : null,ambiguous:Boolean(ambiguous)};
   }
   function hepsiburadaState(doc,url,products) {
     const script = doc.querySelector('script[id="reduxStore"]');
@@ -468,10 +478,19 @@ globalThis.Sites = (() => {
       if (/^\d[\d.,\s]*(?:TL|₺)$/i.test(amount) && Compare.price(amount)) { selectedPrice = amount; break; }
     }
     const priceCandidates = [...site.prices,'[itemprop="offers"] [itemprop="price"]'];
-    const activePrice = priceCandidates.map(selector => ({selector,value:text(purchaseDoc,[selector])})).find(entry => Compare.price(entry.value));
+    const readPriceSelector = selector => {
+      const allNodes = purchaseDoc.querySelectorAll ? [...purchaseDoc.querySelectorAll(selector)] : [];
+      const fallback = !allNodes.length ? purchaseDoc.querySelector?.(selector) : null;
+      const candidates = (allNodes.length ? allNodes : fallback ? [fallback] : [])
+        .map(node => ({node,value:(node.getAttribute?.('content') ?? node.textContent)?.trim()}))
+        .filter(entry => !isInvalidPriceNode(entry.node) && Compare.price(entry.value));
+      const distinct = new Set(candidates.map(entry => Compare.price(entry.value)));
+      return distinct.size === 1 ? {selector,value:candidates[0].value} : null;
+    };
+    const activePrice = priceCandidates.map(readPriceSelector).find(Boolean);
     const embeddedPurchase = site.name === 'Hepsiburada' && !selected ? hepsiburadaState(doc,url,list) : null;
     const visiblePurchase = purchaseCart ? activePurchase(doc,purchaseCart,site) : null;
-    const openPurchase = visiblePurchase ?? (cart ? null : embeddedPurchase);
+    const openPurchase = visiblePurchase?.price ? visiblePurchase : (cart || visiblePurchase?.ambiguous ? null : embeddedPurchase);
     const liveTrendyol = Boolean(cart && site.name === 'Trendyol');
     if (liveTrendyol) record.liveTrendyol = true;
     const domPrice = openPurchase?.rawPrice ?? (purchaseCart ? null : activePrice?.value ?? selectedPrice);
@@ -491,8 +510,7 @@ globalThis.Sites = (() => {
     const invalidAvailability = !openPurchase && sourceOffers.length === 1 && /OutOfStock|SoldOut|Discontinued/i.test(String(sourceOffers[0]?.availability));
     const useStructured = !purchaseCart && !openPurchase && structuredPrice && (!domValue || (domValue === structuredPrice && domCurrency === offerCurrency));
     const sameCurrency = domCurrency === offerCurrency;
-    const localPrice = site.name === 'Hepsiburada' || site.name === 'n11' || /price-current/.test(activePrice?.selector ?? '');
-    const useDom = domValue && (Boolean(openPurchase) || !structuredPrice || (localPrice && sameCurrency));
+    const useDom = domValue && (Boolean(openPurchase) || !structuredPrice || (domValue === structuredPrice && sameCurrency));
     const useMeta = !purchaseCart && !domValue && !structuredPrice && sourceOffers.length <= 1 && explicitCurrency && Compare.price(metaPrice);
     set('price', !invalidAvailability && useStructured ? structuredPrice : null, !invalidAvailability && (useDom ? domValue : useMeta || null) || null, visiblePurchase ? (cart ? 'DOM · açık sayfa ana fiyatı' : 'DOM · satın alma alanı') : embeddedPurchase ? 'Hepsiburada · sayfa verisi + JSON-LD' : 'DOM');
     set('rawPrice', !invalidAvailability && useStructured ? String(offer.price) : null, !invalidAvailability ? (useDom ? domPrice : useMeta ? metaPrice : null) : null);
@@ -516,8 +534,7 @@ globalThis.Sites = (() => {
     const sourcesDisagree = Boolean(structuredPrice && domValue && (domValue !== structuredPrice || !sameCurrency));
     if (sourcesDisagree) record.priceComparison = {structuredPrice,domPrice:domValue,
       selected:record.price,domSelector:record.priceSelector};
-    if (useStructured && structuredSeller && visibleSeller &&
-        Compare.clean(structuredSeller) !== Compare.clean(visibleSeller)) {
+    if (structuredSeller && visibleSeller && Compare.clean(structuredSeller) !== Compare.clean(visibleSeller) && !openPurchase?.sellerName) {
       record.priceIssue = 'JSON-LD ve görünen satıcı uyuşmuyor';
       for (const key of ['price','rawPrice','currency']) { record[key] = null; delete fieldSource[key]; }
     }
@@ -527,6 +544,11 @@ globalThis.Sites = (() => {
     }
     const boundSeller = scopedSeller ?? (!record.price || priceAgrees || !structuredPrice ? visibleSeller : null);
     set('sellerName', boundSeller || (record.price && !priceAgrees) ? null : structuredSeller,boundSeller);
+    record.offerSellerVerified = !record.sellerName ? true : Boolean(record.price &&
+      (openPurchase?.sellerName || (visiblePurchase?.price && merchant?.name &&
+        Compare.clean(merchant.name) === Compare.clean(record.sellerName)) ||
+        (useStructured && !visibleSeller) || (priceAgrees && (!visibleSeller || !structuredSeller || Compare.clean(visibleSeller) === Compare.clean(structuredSeller)))));
+    if (cart && visiblePurchase?.ambiguous) record.priceIssue = 'Satın alma alanında birden fazla geçerli fiyat var';
     const seller = offer?.seller?.aggregateRating;
     const shownScore = sellerScoreFromText(text(purchaseDoc,site.sellerScore),site);
     const sameSeller = record.sellerName && Compare.clean(record.sellerName) === Compare.clean(structuredSeller);
@@ -570,9 +592,12 @@ globalThis.Sites = (() => {
     fieldSource.dynamicAttributes = details.sources;
     if (record.barcode) fieldSource.barcode = fieldSource.gtin;
     if (record.ratingScale) fieldSource.ratingScale = fieldSource.productRating;
-    record.sellerQuotes = quotes.filter(quote => !cart || quote.directSellerLink || embeddedPurchase?.quotes.includes(quote) ||
-      quote.fieldSource.price.startsWith('DOM') || (Array.isArray(p.offers) && p.offers.length > 1) ||
-      p.offers?.['@type'] === 'AggregateOffer');
+    record.sellerQuotes = quotes.filter(quote => {
+      if (!quote.fieldSource.price.startsWith('JSON-LD')) return true;
+      const explicitAlternatives = (Array.isArray(p.offers) && p.offers.length > 1) ||
+        [p.offers?.['@type']].flat().includes('AggregateOffer');
+      return explicitAlternatives || (quote.directSellerLink && quote.productUrl !== record.productUrl);
+    });
     return record;
   }
   function nextPage(doc, current, site) {

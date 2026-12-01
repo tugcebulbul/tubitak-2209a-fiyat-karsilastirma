@@ -115,10 +115,13 @@
     }
   });
   function buyButton() {
+    const heading = document.querySelector('h1');
     const matches = [...document.querySelectorAll(site.cart.join(',') + ',button,[role="button"]')]
-      .filter(node => node.getClientRects().length && !node.closest('[hidden], [aria-hidden="true"]'));
-    return matches.find(node => node.matches(site.cart.join(','))) ??
-      matches.find(node => [node.textContent,node.getAttribute('aria-label'),node.getAttribute('title')]
+      .filter(node => node.getClientRects().length && !node.closest('[hidden], [aria-hidden="true"], [disabled], [aria-disabled="true"]'));
+    const afterHeading = heading ? matches.filter(node => heading.compareDocumentPosition(node) & 4) : matches;
+    const pool = afterHeading.length ? afterHeading : matches;
+    return pool.find(node => node.matches(site.cart.join(','))) ??
+      pool.find(node => [node.textContent,node.getAttribute('aria-label'),node.getAttribute('title')]
         .some(value => /^(sepete ekle|sepete at)(\b|$)/.test(Compare.clean(value))));
   }
   function mount() {

@@ -59,22 +59,29 @@ function link(parent, url, label) {
   return a;
 }
 const rating = score => score ? score.value + '/' + score.scale : 'Bilgi mevcut değil';
+function validProductLink(record) {
+  try {
+    const url = new URL(record.productUrl);
+    const site = Sites.siteOf(url);
+    return site?.name === record.sourceSite && site.product.test(url.pathname);
+  } catch { return false; }
+}
 function addRecord(record, discovery = 'Mağaza araması', sourcePage = record.productUrl) {
+  if (!validProductLink(record)) return 0;
+  const before = offers.length;
   record.discovery = discovery;
   record.sourcePage = sourcePage;
   const {sellerQuotes = [], ...fields} = record;
-  offers.push(record);
+  if (discovery === 'Referans sayfa' || record.offerSellerVerified !== false) offers.push(record);
   for (const quote of sellerQuotes) {
-    let url;
-    try { url = new URL(quote.productUrl); } catch { continue; }
-    const site = Sites.siteOf(url);
-    if (site?.name !== record.sourceSite || !site.product.test(url.pathname) ||
-        url.pathname.replace(/\/$/,'') !== new URL(record.productUrl).pathname.replace(/\/$/,'')) continue;
+    if (!quote.sellerName || !validProductLink({sourceSite:record.sourceSite,productUrl:quote.productUrl}) ||
+        new URL(quote.productUrl).pathname.replace(/\/$/,'') !== new URL(record.productUrl).pathname.replace(/\/$/,'')) continue;
     const fieldSource = {...fields.fieldSource};
     for (const key of ['price','rawPrice','sellerName','sellerRating','currency']) delete fieldSource[key];
     offers.push({...fields,sellerId:null,sourceOfferId:null,rawPrice:null,priceSelector:null,priceComparison:null,sellerRating:null,
       ...quote,priceIssue:null,fieldSource:{...fieldSource,...quote.fieldSource}});
   }
+  return offers.length - before;
 }
 function render() {
   const selected = Compare.top(reference,offers);
@@ -111,7 +118,7 @@ function renderCard(list, offer) {
     const warranty = Compare.clean(offer.title).match(/\b(ithalatci garantili|apple turkiye garantili|distributor garantili)\b/)?.[0];
     if (warranty) add(left,'p',{'ithalatci garantili':'İthalatçı garantili','apple turkiye garantili':'Apple Türkiye garantili','distributor garantili':'Distribütör garantili'}[warranty],'eyeline warranty');
     link(left, offer.productUrl, offer.title);
-    add(left, 'strong', offer.currency === 'TRY' && Compare.price(offer.price) ? TRY.format(offer.price) + ' TRY' : 'Fiyat · Bilgi mevcut değil', 'price');
+    add(left, 'strong', offer.currency === 'TRY' && Compare.price(offer.price) ? TRY.format(offer.price) : 'Fiyat · Bilgi mevcut değil', 'price');
     const variant = Object.values(offer.variantAttributes ?? {}).filter(Boolean);
     add(left,'p','Varyant · ' + (variant.join(' / ') || 'Bilgi mevcut değil'), 'variant-line');
     if (offer.directSellerLink === false) add(left,'p','Ürün bağlantısını açtıktan sonra bu satıcıyı seçin.', 'seller-note');
@@ -128,7 +135,7 @@ async function getDoc(url) {
   const entry = {url,startedAt:Date.now()};
   audit.requests.push(entry);
   let response;
-  try { response = await fetch(url,{credentials:'omit',redirect:'error',signal:AbortSignal.timeout(5500)}); }
+  try { response = await fetch(url,{credentials:'omit',redirect:'error',cache:'no-store',signal:AbortSignal.timeout(5500)}); }
   catch (error) {
     entry.error = error.name === 'TimeoutError' ? 'Zaman aşımı' : 'Ağ hatası';
     throw error;
