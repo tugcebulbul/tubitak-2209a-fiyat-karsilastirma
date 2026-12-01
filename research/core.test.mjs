@@ -372,3 +372,21 @@ test('Binlik noktalı JSON-LD fiyatı bozulmaz, çelişen DOM veya aynı önceli
   const third = {...alt1,productUrl:'https://www.n11.com/urun/atlas-2',sellerName:'Mağaza Y',price:1100};
   assert.deepEqual(Compare.top(reference,[alt1,alt2,third]).map(item => item.price),[1100]);
 });
+
+test('n11 başlık uzantılı JSON-LD ve sidebar satıcı alanları okunur', () => {
+  const url = 'https://www.n11.com/urun/apple-iphone-15-128-gb-apple-turkiye-garantili-43821353?magaza=classiletisim&renk=siyah';
+  const product = {'@type':'Product',name:'Apple iPhone 15 128 GB (Apple Türkiye Garantili) Siyah 128 GB Fiyatları ve Özellikleri',
+    brand:{name:'Apple'},offers:{'@type':'Offer',url:'https://www.n11.com/urun/apple-iphone-15-128-gb-apple-turkiye-garantili-43821353',
+      price:'56260.00',priceCurrency:'TRY'}};
+  const doc = {
+    querySelector:selector => selector === 'h1' ? {textContent:'Apple iPhone 15 128 GB (Apple Türkiye Garantili)',getAttribute:() => null}
+      : selector.includes('.sidebarSellerArea-top-name') ? {textContent:'CLASSİLETİŞİM',getAttribute:() => null}
+      : selector.includes('.sidebarSellerArea-top-point') ? {textContent:'10',getAttribute:() => null} : null,
+    querySelectorAll:selector => selector.startsWith('script') ? [{textContent:JSON.stringify(product)}] : []
+  };
+  const extracted = Sites.extract(doc,url);
+  assert.equal(extracted.price,56260);
+  assert.equal(extracted.brand,'Apple');
+  assert.equal(extracted.sellerName,'CLASSİLETİŞİM');
+  assert.deepEqual(extracted.sellerRating,{value:10,scale:10});
+});

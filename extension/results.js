@@ -121,7 +121,7 @@ function renderCard(list, offer) {
     add(left, 'strong', offer.currency === 'TRY' && Compare.price(offer.price) ? TRY.format(offer.price) : 'Fiyat · Bilgi mevcut değil', 'price');
     const variant = Object.values(offer.variantAttributes ?? {}).filter(Boolean);
     add(left,'p','Varyant · ' + (variant.join(' / ') || 'Bilgi mevcut değil'), 'variant-line');
-    if (offer.directSellerLink === false) add(left,'p','Ürün bağlantısını açtıktan sonra bu satıcıyı seçin.', 'seller-note');
+    if (offer.directSellerLink === false) add(left,'p','Ortak ürün bağlantısı — açılan sayfada "Diğer Satıcılar" bölümünden bu satıcıyı seçin.', 'seller-note');
     add(left, 'p', 'Satıcı · ' + (offer.sellerName ?? 'Bilgi mevcut değil'), 'seller-line');
     add(left, 'p', 'Satıcı puanı · ' + rating(offer.sellerRating), 'metric-line');
     add(left, 'p', 'Ürün puanı · ' + rating(offer.productRating), 'metric-line');

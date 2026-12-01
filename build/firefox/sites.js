@@ -417,9 +417,9 @@ globalThis.Sites = (() => {
     const matching = list.filter(p => {
       return p.url && belongsToPage(p.url);
     });
-    const headingMatches = heading ? list.filter(item => !item.url && Compare.clean(item.name) === Compare.clean(heading)) : [];
+    const headingMatches = heading ? list.filter(item => !item.url && (Compare.clean(item.name) === Compare.clean(heading) || Compare.clean(item.name).startsWith(Compare.clean(heading) + ' '))) : [];
     const defaultProduct = matching.length === 1 ? matching[0] : headingMatches.length === 1 ? headingMatches[0]
-      : list.length === 1 && !list[0].url && (!heading || Compare.similarity(list[0].name,heading) >= 0.8) ? list[0] : {};
+      : list.length === 1 && !list[0].url && (!heading || Compare.similarity(list[0].name,heading) >= 0.8 || Compare.clean(list[0].name).startsWith(Compare.clean(heading) + ' ')) ? list[0] : {};
     const emptyDoc = {querySelector:() => null};
     const active = cart && heading ? variants(heading,defaultProduct,doc,url,cart) : null;
     const wanted = reference?.category === 'clothing' ? reference.variantAttributes : active?.[0] === 'clothing' ? active[1] : null;
