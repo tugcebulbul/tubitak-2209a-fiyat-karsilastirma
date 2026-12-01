@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Ürün karşılaştırması</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main>
+    <header>
+      <div class="heading">
+        <div class="brand-row">
+          <img src="icons/icon48.png" alt="" width="24" height="24" class="brand-icon">
+          <h1>Fiyatları Karşılaştır</h1>
+        </div>
+        <button id="close" class="close" type="button" hidden>Kapat <span aria-hidden="true">×</span></button>
+      </div>
+      <p id="reference"></p>
+      <p id="markets" aria-live="polite"></p>
+    </header>
+    <aside id="notice" role="status" aria-live="polite"></aside>
+    <section class="panel-section reference-section">
+      <h2>İncelenen ürün</h2>
+      <div id="reference-offer"></div>
+    </section>
+    <section class="panel-section" aria-label="En düşük fiyatlı teklifler">
+      <h2>En düşük fiyatlı teklifler</h2>
+      <div id="offers"></div>
+    </section>
+    <p class="disclaimer">Kargo ücretleri ve kişiye özel indirimler ödeme tutarını değiştirebilir.</p>
+    <section id="recommendation" class="recommendation-box" aria-label="Yapay zekâ önerisi" hidden>
+      <div class="recommendation-head">
+        <h2>Yapay Zekâ Önerisi</h2>
+        <button id="recommend" type="button">Yapay zekâ önerisi al</button>
+      </div>
+      <p id="recommendation-message" role="status"></p>
+    </section>
+    <details id="diagnostics">
+      <summary>Geliştirici teşhisi</summary>
+      <pre id="diagnostics-data"></pre>
+    </details>
+  </main>
+  <script src="vendor/browser-polyfill.js"></script>
+  <script src="core.js"></script>
+  <script src="adapters/trendyol.js"></script>
+  <script src="adapters/hepsiburada.js"></script>
+  <script src="adapters/n11.js"></script>
+  <script src="sites.js"></script>
+  <script src="catalog-html.js"></script>
+  <script src="results.js"></script>
+</body>
+</html>

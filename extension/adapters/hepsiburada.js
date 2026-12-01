@@ -1,0 +1,2 @@
+'use strict';
+(globalThis.MarketAdapters ??= []).push({name:'Hepsiburada', domain:'www.hepsiburada.com', path:'/ara?q=', product:/-(?:p|pm)-[a-z0-9]+\/?$/i, prices:['[data-test-id="price-current-price"]','[data-testid="price-current-price"]','#offering-price','[class*="price-current-price"]'], cart:['#addToCart','[data-test-id="add-to-cart"]'], seller:['[data-test-id="merchant-name"]'], sellerScore:['[data-test-id="merchant-rating"]'],pageParameter:'sayfa'});

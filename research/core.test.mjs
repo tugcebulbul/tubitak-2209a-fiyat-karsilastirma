@@ -1,0 +1,347 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { fork } from 'node:child_process';
+import '../extension/core.js';
+import '../extension/adapters/trendyol.js';
+import '../extension/adapters/hepsiburada.js';
+import '../extension/adapters/n11.js';
+import '../extension/sites.js';
+import { pairs } from './fixtures.mjs';
+
+test('Aynı başlığı taşıyan başka ürünün yapılandırılmış fiyatı ve satıcısı kullanılmaz', () => {
+  const url = 'https://www.trendyol.com/atlas/m1-p-123';
+  const title = 'Atlas M1 Telefon 128 GB Siyah';
+  const foreign = {'@type':'Product',name:title,url:'https://www.trendyol.com/atlas/m1-p-456',
+    offers:{'@type':'Offer',seller:{name:'Başka satıcı'},price:1000,priceCurrency:'TRY'}};
+  const doc = {querySelector:selector => selector === 'h1' ? {textContent:title,getAttribute:() => null} : null,
+    querySelectorAll:selector => selector.startsWith('script') ? [{textContent:JSON.stringify(foreign)}] : []};
+  const row = Sites.extract(doc,url);
+  assert.equal(row.productUrl,url);
+  assert.equal(row.price,null);
+  assert.equal(row.sellerName,null);
+  assert.deepEqual(row.sellerQuotes,[]);
+});
+
+test('Arama adayları bağlantısız JSON-LD ItemList içinden de alınır', () => {
+  const url = 'https://www.n11.com/urun/ornek-123';
+  const document = {querySelectorAll:selector => selector.startsWith('script') ? [
+    {textContent:JSON.stringify({'@graph':[{'@type':'ItemList',itemListElement:[
+      {item:{url:url + '?magaza=ornek&utm_source=test'}},{url:'https://example.invalid/urun/ornek-123'}
+    ]}]})}
+  ] : []};
+  assert.deepEqual(Sites.links(document,Sites.siteOf(new URL(url))),[url + '?magaza=ornek']);
+});
+
+test('Genel kategorilerde model, başlık ölçüsü ve paket varyantı', () => {
+  const item = (brand,title,model,variantAttributes) => ({category:'general',brand,title,model,variantAttributes});
+  const kettle = item('Arzum','Arzum AR-3041 Çelik 1,7 L Su Isıtıcı','AR-3041');
+  assert.ok(Compare.match(kettle,item('Arzum','Arzum AR3041 Çelik Su Isıtıcı 1700 ml','AR3041')));
+  assert.ok(!Compare.match(kettle,item('Arzum','Arzum AR3041 Çelik Su Isıtıcı 1,5 L','AR3041')));
+  const monitor = item('AOC','AOC 24G2 24 inç 144 Hz Oyuncu Monitörü','24G2');
+  assert.ok(!Compare.match(monitor,item('AOC','AOC 24G2 24 inç 165 Hz Oyuncu Monitörü','24G2')));
+  const coffee = item('Atlas','Atlas Tam Yağlı Kavrulmuş Çekirdek Kahve 1 kg',null,{pack:'1'});
+  assert.ok(!Compare.match(coffee,{...coffee,variantAttributes:{pack:'2'}}));
+  assert.ok(Compare.match(coffee,{...coffee,title:'Atlas Kavrulmuş Çekirdek Kahve Tam Yağlı 1 kg'}));
+});
+
+test('Türkçe fiyat ve geçerli GTIN kontrolü', () => {
+  assert.equal(Compare.price('1.299,90 TL'),1299.9);
+  assert.equal(Compare.price('1.299 TL'),1299);
+  assert.equal(Compare.price('1.299 - 1.399 TL'),null);
+  assert.equal(Compare.gtin('4006381333931'),'04006381333931');
+  assert.equal(Compare.gtin('4006381333932'),null);
+});
+
+test('90 sentetik çift, dengeli kategoriler ve varyant çelişkileri', () => {
+  assert.equal(pairs.length,90);
+  for (const category of ['phone','shoe','care']) {
+    assert.equal(pairs.filter(p => p.left.category === category && p.same).length,15);
+    assert.equal(pairs.filter(p => p.left.category === category && !p.same).length,15);
+  }
+  assert.equal(pairs.filter(p => !p.same && Compare.match(p.left,p.right)).length,0);
+  assert.ok(pairs.some(p => !p.same && Compare.baseline(p.left,p.right)));
+  assert.ok(pairs.some(p => p.same && Compare.match(p.left,p.right)));
+  const [same, different] = pairs;
+  const gtin = '4006381333931';
+  assert.equal(Compare.match({...different.left,gtin},{...different.right,gtin}),false);
+  assert.equal(Compare.match(same.left,{...same.right,variantAttributes:{storage:'128gb'}}),false);
+});
+
+test('JSON-LD okuma, satıcı puanı ve DOM uyuşmazlığı', () => {
+  const p = {'@type':'Product',name:'Atlas Telefon M1 128 GB Siyah',brand:{name:'Atlas'},mpn:'M1',
+    offers:{'@type':'Offer',price:'1299.90',priceCurrency:'TRY',seller:{name:'Satıcı',
+      aggregateRating:{ratingValue:8.7,bestRating:10}}},aggregateRating:{ratingValue:4.5,reviewCount:12}};
+  const doc = {
+    querySelectorAll:selector => selector.startsWith('script') ? [{textContent:JSON.stringify({'@graph':[p]})}] : [],
+    querySelector:() => null
+  };
+  const url = 'https://www.trendyol.com/ornek-p-123';
+  const result = Sites.extract(doc,url);
+  assert.deepEqual(result.productRating,{value:4.5,scale:5});
+  assert.deepEqual(result.sellerRating,{value:8.7,scale:10});
+  assert.equal(result.variantAttributes.storage,'128gb');
+  assert.equal(result.price,1299.9);
+  const selected = {...p,name:'Atlas Telefon M1 12 GB 512 GB'};
+  const selectedDoc = {...doc,querySelectorAll:selector => selector.startsWith('script') ? [{textContent:JSON.stringify(selected)}] : []};
+  const variant = Sites.extract(selectedDoc,'https://www.n11.com/urun/atlas-m1-123?renk=titanyum-siyah');
+  assert.deepEqual(variant.variantAttributes,{storage:'512gb',color:'titanyum siyah',ram:'12'});
+  doc.querySelector = selector => selector === '.prc-dsc' ? {textContent:'1.300,90 TL',getAttribute:() => null} : null;
+  assert.equal(Sites.extract(doc,url).price,null);
+});
+
+test('Hepsiburada seçili renk fiyatı ve siteler arası iPhone varyantı', () => {
+  const url = 'https://www.hepsiburada.com/apple-iphone-15-128-gb-siyah-p-HBCV00004X9ZCH';
+  const h1 = {textContent:'Apple iPhone 15 128 GB Siyah',getAttribute:() => null};
+  const selected = {parentElement:{textContent:'54.999,00 TL',querySelectorAll:() => [{}]}};
+  const doc = {querySelectorAll:() => [], querySelector:selector => selector === 'h1' ? h1 :
+    selector === 'img[alt^="Seçili Renk "]' ? selected : null};
+  const opened = Sites.extract(doc,url);
+  assert.equal(opened.price,54999);
+  assert.equal(Compare.top(opened,[opened]).length,1);
+  const candidate = {...opened,title:'Apple iPhone 15 128GB (Apple Türkiye Garantili) Siyah',
+    sourceSite:'n11',model:'Yerel ürün kodu',variantAttributes:{...opened.variantAttributes,ram:'6'}};
+  assert.equal(Compare.match(opened,candidate),true);
+  assert.equal(Compare.match(opened,{...candidate,title:'Apple iPhone 15 Pro 128 GB Siyah'}),false);
+  assert.equal(Compare.match(opened,{...candidate,title:'Yenilenmiş Apple iPhone 15 128 GB Siyah'}),false);
+  assert.equal(Compare.match(opened,{...candidate,variantAttributes:{storage:'256gb',color:'siyah'}}),false);
+  const site = Sites.all.find(item => item.name === 'Trendyol');
+  const urls = ['/apple/iphone-16-128-gb-siyah-p-1','/apple/iphone-15-128-gb-siyah-p-2'];
+  const search = {querySelectorAll:() => urls.map(path => ({getAttribute:() => path}))};
+  assert.ok(Sites.links(search,site,opened)[0].endsWith('-p-2'));
+});
+
+test('Üç mağazanın değerlendirme bağlantıları ve görünür puan özeti', () => {
+  const pages = [
+    ['https://www.n11.com/urun/apple-iphone-15-128-gb-43821353?renk=siyah','-yorumlari'],
+    ['https://www.hepsiburada.com/apple-iphone-15-128-gb-siyah-p-HBCV00004X9ZCH','-yorumlari'],
+    ['https://www.trendyol.com/apple/iphone-15-128-gb-siyah-p-762254878','/yorumlar']
+  ];
+  for (const [productUrl,suffix] of pages) {
+    const url = new URL(productUrl);
+    assert.equal(Sites.reviewPage({productUrl}),url.origin + url.pathname + suffix);
+  }
+  const aria = {textContent:'',getAttribute:() => 'Ürün puanı 4,8, 13.172 değerlendirme'};
+  const summary = {querySelectorAll:() => [aria]};
+  assert.deepEqual(Sites.reviewStats(summary),{productRating:{value:4.8,scale:5},reviewCount:13172});
+  const count = {textContent:'969 Değerlendirme',previousElementSibling:{textContent:'5.0'}};
+  assert.deepEqual(Sites.reviewStats({querySelectorAll:() => [count]}),{productRating:{value:5,scale:5},reviewCount:969});
+});
+
+test('Buzul ve Glacier eşleşir, rengi belirsiz n11 başlığı ayrı kalır', () => {
+  const base = {'@type':'Product',name:'Apple iPhone 18 Pro Max 512 GB Buzul Rengi',brand:'Apple'};
+  const doc = (product,meta) => ({querySelector:selector => meta && selector === 'meta[property="og:title"]'
+    ? {getAttribute:() => meta} : null,querySelectorAll:selector => selector.startsWith('script') ? [{textContent:JSON.stringify(product)}] : []});
+  const hb = Sites.extract(doc(base),'https://www.hepsiburada.com/apple-iphone-18-pro-max-512-gb-buzul-rengi-p-HB123');
+  const tr = Sites.extract(doc({...base,name:'Apple iPhone 18 Pro Max 512GB Glacier'}),'https://www.trendyol.com/apple/iphone-18-pro-max-512gb-glacier-p-1198082359');
+  const n11 = Sites.extract(doc({...base,name:'Apple iPhone 18 Pro Max 512 GB (Apple Türkiye Garantili)'},
+    'Apple iPhone 18 Pro Max 512 GB Buzul Rengi 512 GB Fiyatları'), 'https://www.n11.com/urun/apple-iphone-18-pro-max-512-gb-138640893');
+  assert.ok(Compare.match(hb,tr));
+  assert.ok(Compare.match(hb,n11));
+  const unknown = {...n11,variantAttributes:{...n11.variantAttributes,color:null}};
+  assert.equal(Compare.match(hb,unknown),false);
+  assert.equal(Compare.match(hb,{...n11,variantAttributes:{...n11.variantAttributes,color:'gumus'}}),false);
+});
+
+test('Abiyede seçilen beden geçerlidir ve farklı beden veya renk elenir', () => {
+  const read = (title, selected) => Sites.extract({querySelector:selector => selected && selector.startsWith('select[name=')
+    ? {textContent:selected,getAttribute:() => null} : null,querySelectorAll:selector => selector.startsWith('script')
+      ? [{textContent:JSON.stringify({'@type':'Product',name:title,brand:'Atlas',mpn:'A38',size:'36'})}] : []},
+    'https://www.trendyol.com/atlas/abiye-p-123');
+  const base = read('Atlas Saten Bordo Abiye','38 Beden');
+  assert.equal(base.category,'clothing');
+  assert.deepEqual(base.variantAttributes,{size:'38',color:'bordo'});
+  assert.ok(Compare.match(base,read('Atlas Bordo Saten Abiye','38')));
+  assert.equal(Compare.match(base,read('Atlas Saten Bordo Abiye','40')),false);
+  assert.equal(Compare.match(base,read('Atlas Saten Siyah Abiye','38')),false);
+});
+
+test('Hepsiburada satın alma alanındaki Beden: 38 etiketi okunur', () => {
+  const cart = {};
+  const label = {textContent:'Beden: 38',compareDocumentPosition:() => 4,closest:() => null};
+  const scope = {tagName:'DIV',contains:element => element === cart,querySelectorAll:selector => selector.includes('label') ? [label] : []};
+  const title = {textContent:'Giza Store Yasemin Saten Abiye Lacivert',parentElement:scope,compareDocumentPosition:() => 4,getAttribute:() => null};
+  const doc = {querySelector:selector => selector === 'h1' ? title : null,querySelectorAll:() => []};
+  const result = Sites.extract(doc,'https://www.hepsiburada.com/yasemin-saten-abiye-lacivert-p-HBCV00007JWW46',{cart});
+  assert.deepEqual(result.variantAttributes,{size:'38',color:'lacivert'});
+});
+
+test('Abiye teklifinde yalnızca açıkça belirtilen bedenin fiyatı alınır', () => {
+  const name = 'Atlas Bordo Saten Abiye';
+  const offer = (price,seller) => ({'@type':'Offer',price,priceCurrency:'TRY',seller:{name:seller},availability:'https://schema.org/InStock'});
+  const variant = (size,color,offers) => ({'@type':'Product',size,color,offers});
+  const group = {'@type':'ProductGroup',name,brand:'Atlas',mpn:'A38',hasVariant:[
+    variant('36','bordo',offer(899,'Küçük beden satıcısı')),
+    variant('38','beyaz',offer(999,'Beyaz beden satıcısı')),
+    variant('38','bordo',[offer(1299,'İlk satıcı'),offer(1399,'İkinci satıcı')])
+  ]};
+  const doc = {querySelector:() => null,querySelectorAll:selector => selector.startsWith('script') ? [{textContent:JSON.stringify(group)}] : []};
+  const reference = {category:'clothing',title:name,mpn:'A38',model:'A38',brand:'Atlas',variantAttributes:{size:'38',color:'bordo'}};
+  const result = Sites.extract(doc,'https://www.trendyol.com/atlas/abiye-p-123',{reference});
+  assert.ok(Compare.match(reference,result));
+  assert.deepEqual(result.sellerQuotes.map(quote => quote.price),[1299,1399]);
+});
+
+test('Kategoriye özel kural yoksa barkod veya üretici kodu kullanılır', () => {
+  const read = (name, gtin) => Sites.extract({querySelector:() => null,querySelectorAll:selector => selector.startsWith('script')
+    ? [{textContent:JSON.stringify({'@type':'Product',name,brand:'Atlas',mpn:'K20',gtin})}] : []},
+    'https://www.hepsiburada.com/isiti-ci-p-HB123');
+  const base = read('Atlas K20 Su Isıtıcısı 2200 W Siyah','4006381333931');
+  assert.equal(base.category,'general');
+  assert.ok(Compare.match(base,read('Atlas Siyah Su Isıtıcısı K20 2200 W','4006381333931')));
+  assert.ok(Compare.match(base,read(base.title)));
+  assert.equal(Compare.match(base,read('Atlas K20 Su Isıtıcısı 2200 W Beyaz','4006381333931')),false);
+  assert.equal(Compare.match(base,read('Atlas K20 Su Isıtıcısı 1200 W Siyah','4006381333931')),false);
+  const noIdentifiers = {...base,gtin:null,barcode:null,mpn:null};
+  assert.equal(Compare.match(noIdentifiers,noIdentifiers),true);
+  assert.equal(Compare.match({...noIdentifiers,brand:null},noIdentifiers),false);
+});
+
+test('Şampuan hacmi, paket adedi ve bakım serisi birlikte doğrulanır', () => {
+  const read = name => Sites.extract({querySelector:() => null,querySelectorAll:selector => selector.startsWith('script')
+    ? [{textContent:JSON.stringify({'@type':'Product',name,brand:'Head & Shoulders'})}] : []},
+    'https://www.hepsiburada.com/sampuan-p-HB123');
+  const single = read('Head & Shoulders Klasik Bakım Şampuanı 400 ml 1 adet');
+  assert.deepEqual(single.variantAttributes,{type:'sampuan',amount:'400ml',pack:'1'});
+  assert.ok(Compare.match(single,read('Head&Shoulders Şampuan Klasik Bakım 0,4 l 1 adet')));
+  const double = read('Head&Shoulders Şampuan Klasik Bakım 400mlx2');
+  assert.ok(Compare.match(double,read('Head & Shoulders Klasik Bakım Şampuan 2 × 400 ml')));
+  assert.equal(Compare.match(single,double),false);
+  assert.equal(Compare.match(single,read('Head & Shoulders Klasik Bakım Şampuanı 400 ml Refill')),false);
+  const reformatted = read('Head & Shoulders Klasik Bakım Şampuanı C Vitamini Keratin Seramid 400 ml 1 adet');
+  assert.ok(Compare.match(reformatted,read('Head & Shoulders Şampuan Klasik Bakım Vitamin C Keratin Ceramides 400 ml 1 adet')));
+  assert.equal(Compare.match(single,read('Head & Shoulders Derin Temizlik Şampuanı 400 ml')),false);
+  assert.equal(Compare.match(single,read('Head & Shoulders Klasik Bakım Şampuan 400 ml + Saç Kremi 200 ml')),false);
+});
+
+test('Aynı ürün sayfasındaki ayrı satıcı teklifleri doğrulanır', () => {
+  const url = 'https://www.trendyol.com/apple/iphone-15-128-gb-siyah-p-762254878';
+  const sellers = Array.from({length:6}, (_,i) => ({'@type':'Offer',price:55000+i*100,priceCurrency:'TRY',
+    seller:{name:'Satıcı ' + (i+1),aggregateRating:{ratingValue:9,bestRating:10}},url:url + '?merchantId=' + (i+1)}));
+  const product = {'@type':'Product',name:'Apple iPhone 15 128 GB Siyah',brand:'Apple',offers:[...sellers,
+    {...sellers[0],url:url.replace('762254878','111111')}, {...sellers[1],priceCurrency:'USD'},
+    {...sellers[2],availability:'https://schema.org/OutOfStock'}]};
+  const doc = {querySelectorAll:selector => selector.startsWith('script') ? [{textContent:JSON.stringify(product)}] : [],querySelector:() => null};
+  const source = Sites.extract(doc,url);
+  assert.equal(source.sellerQuotes.length,6);
+  assert.equal(source.sellerQuotes[0].sellerRating.value,9);
+  assert.equal(Compare.top(source,source.sellerQuotes.map(quote => ({...source,...quote}))).length,5);
+});
+
+test('AggregateOffer yalnızca alt satıcıların bağımsız TL fiyatlarını listeler', () => {
+  const url = 'https://www.trendyol.com/atlas/atlas-telefon-p-123';
+  const product = {'@type':'Product',name:'Atlas Telefon M1 128 GB Siyah',brand:'Atlas',
+    offers:{'@type':'AggregateOffer',priceCurrency:'TRY',lowPrice:1,offers:Array.from({length:6},(_,i) =>
+      ({'@type':'Offer',price:100+i,seller:{name:'Satıcı '+i},identifier:'offer-'+i}))}};
+  const doc = {querySelectorAll:selector => selector.startsWith('script') ?
+    [{textContent:JSON.stringify({'@graph':[product]})}] : [],querySelector:() => null};
+  const record = Sites.extract(doc,url);
+  const quotes = record.sellerQuotes.map(quote => ({...record,...quote}));
+  const ranked = Compare.top(record,[record,...quotes,quotes[0]]);
+  assert.deepEqual(ranked.map(offer => offer.price),[100,101,102,103,104]);
+  assert.equal(new Set(ranked.map(offer => offer.offerId)).size,5);
+  assert.ok(ranked.every(offer => offer.directSellerLink === false && offer.sellerRating === null));
+});
+
+test('Aynı bağlantı ve fiyatta farklı satıcılar korunur, aynı teklif tekilleştirilir', () => {
+  const url = 'https://www.hepsiburada.com/yasemin-saten-abiye-lacivert-p-HBCV00007JWW46';
+  const reference = {title:'Yasemin Saten Abiye Lacivert',sourceSite:'Hepsiburada',category:'clothing',brand:'Giza Store',
+    model:'Yasemin',price:1799.95,currency:'TRY',productUrl:url,sellerName:'GİZ AGİYİM',variantAttributes:{size:'38',color:'lacivert'}};
+  const duplicate = {...reference,productUrl:url + '/?utm_source=liste',price:100};
+  const sameUrlSeller = {...reference,sellerName:'Giza Store'};
+  const independent = {...reference,productUrl:url + '?magaza=ayri-satici',sellerName:'Ayrı satıcı'};
+  const selected = Compare.top(reference,[duplicate,independent,sameUrlSeller,reference]);
+  assert.deepEqual(selected.map(item => item.sellerName),['GİZ AGİYİM','Ayrı satıcı','Giza Store']);
+  assert.equal(new Set(selected.map(item => item.offerId)).size,3);
+  assert.equal(selected[0].isReference,true);
+});
+
+test('Aynı abiye farklı marka etiketiyle listelense de model ve aynı satıcı eşleşir', () => {
+  const base = {category:'clothing',title:'Giza Store Yasemin Saten Abiye Lacivert',brand:'Giza Store',sellerName:'GİZ AGİYİM',
+    variantAttributes:{size:'38',color:'lacivert'}};
+  const candidate = {...base,title:'GİZ AGİYİM Yasemin Saten Abiye Lacivert',brand:'GİZ AGİYİM'};
+  assert.equal(Compare.match(base,candidate),true);
+  assert.equal(Compare.match(base,{...candidate,sellerName:'Başka satıcı'}),false);
+  assert.equal(Compare.match(base,{...candidate,variantAttributes:{size:'40',color:'lacivert'}}),false);
+});
+
+test('Açık Trendyol ilanının doğrulanmamış fiyatı arama sonucundan geri eklenmez', () => {
+  const url = 'https://www.trendyol.com/moolisa/bera-p-944724735';
+  const reference = {title:'MOOLİSA Bera Abiye Gül Kurusu',brand:'MOOLİSA',category:'clothing',sourceSite:'Trendyol',
+    productUrl:url+'?merchantId=666364',sellerName:'MOOLİSA',liveTrendyol:true,variantAttributes:{size:'36',color:'gul kurusu'}};
+  const fetched = {...reference,liveTrendyol:false,price:999,currency:'TRY'};
+  const other = {...fetched,productUrl:url+'?merchantId=123456',sellerName:'Başka satıcı',price:1700};
+  assert.deepEqual(Compare.top(reference,[reference,fetched,{...fetched,productUrl:url},other]).map(o => o.price),[1700]);
+});
+
+test('Hepsiburada sayfa verisi stoklu SKU ve JSON-LD fiyatıyla doğrulanır', () => {
+  const url = 'https://www.hepsiburada.com/atlas-tv-p-HB123';
+  const p = {'@type':'Product',name:'Atlas TV',sku:'HB123',offers:{price:'54895.48',priceCurrency:'TRY'}};
+  const live = {sku:'HB123',isInStock:true,isProductLive:true,merchant:{name:'Atlas Satıcı',lifetimeRating:9.7},
+    prices:[{currency:0,value:54895.48,formattedPrice:'54.895,48'}]};
+  const state = {textContent:JSON.stringify({productState:{product:live}})};
+  const doc = {querySelector:selector => selector === 'script[id="reduxStore"]' ? state : null,
+    querySelectorAll:selector => selector.startsWith('script') ? [{textContent:JSON.stringify(p)}] : []};
+  const result = Sites.extract(doc,url);
+  assert.equal(result.price,54895.48);
+  assert.equal(result.sellerName,'Atlas Satıcı');
+  assert.deepEqual(result.sellerRating,{value:9.7,scale:10});
+  state.textContent = JSON.stringify({productState:{product:{...live,sku:'OTHER'}}});
+  assert.notEqual(Sites.extract(doc,url).sellerName,'Atlas Satıcı');
+});
+
+test('Dinamik teknik özellik, birim, model ve aksesuar ayrımı', () => {
+  const base = {title:'Atlas X2 1 kg ürün',category:'general',brand:'Atlas',gtin:'4006381333931',dynamicAttributes:{agirlik:'1 kg',malzeme:'Çelik'}};
+  assert.equal(Compare.match(base,{...base,dynamicAttributes:{agirlik:'1000 g',malzeme:'Çelik'}}),true);
+  assert.equal(Compare.match(base,{...base,dynamicAttributes:{agirlik:'900 g',malzeme:'Çelik'}}),false);
+  assert.equal(Compare.match(base,{...base,title:'Atlas X2 Pro 1 kg ürün'}),false);
+  assert.equal(Compare.match(base,{...base,title:'Atlas X2 1 kg ürün ile uyumlu kapak'}),false);
+});
+
+test('Pazaryeri sayfalaması yalnızca aynı aramanın sonraki sayfasını kabul eder', () => {
+  const cases = [['Trendyol','pi'],['Hepsiburada','sayfa'],['n11','pg']];
+  for (const [name,page] of cases) {
+    const site = Sites.all.find(item => item.name === name);
+    const base = 'https://' + site.domain + site.path + 'atlas';
+    const next = base + '&' + page + '=2';
+    const doc = {querySelectorAll:() => [next.replace('atlas','baska'),next].map(url => ({getAttribute:() => url}))};
+    assert.equal(Sites.nextPage(doc,base,site),next);
+    assert.equal(Sites.nextPage(doc,next,site),null);
+  }
+});
+
+test('İlk beş teklif, tekilleştirme ve sayısal öneri doğrulaması', () => {
+  const left = pairs[0].left;
+  const offers = [870,500,300,200,250,600,400].map((price,i) => ({
+    ...left,price,currency:'TRY',productRating:{value:4.4,scale:5},sellerRating:null,reviewCount:30,
+    sourceSite:'n11', productUrl:'https://www.n11.com/urun/ornek-' + i
+  }));
+  const ranked = Compare.top(left,[...offers,offers[3],{...offers[0],price:1,currency:'USD'}]);
+  assert.deepEqual(ranked.map(o => o.price),[200,250,300,400,500]);
+  const payload = Compare.recommendationPayload(ranked);
+  assert.equal(Object.hasOwn(payload[0],'productUrl'),false);
+  const valid = {id:'T1',facts:[{field:'price',value:200,scale:null},{field:'productRating',value:4.4,scale:5}],missingData:true};
+  assert.equal(Compare.recommendation(valid,payload).id,'T1');
+  assert.equal(Compare.recommendation({...valid,id:'T6'},payload),null);
+  assert.equal(Compare.recommendation({...valid,missingData:false},payload),null);
+  assert.equal(Compare.recommendation({...valid,facts:[{field:'price',value:100,scale:null}]},payload),null);
+});
+
+test('Yerel servis durumu ve API anahtarı olmadan güvenli kapanış', {timeout:6000}, async () => {
+  const entry = new URL('../server/server.mjs',import.meta.url);
+  const service = fork(entry, {silent:true,env:{...process.env,OPENAI_API_KEY:'',COMPARE_TLS_KEY:'',COMPARE_TLS_CERT:''}});
+  try {
+    await new Promise((resolve,reject) => {
+      service.once('error',reject);
+      service.once('exit',code => reject(new Error('Servis kapandı: ' + code)));
+      service.stdout.once('data',resolve);
+    });
+    const root = 'http://127.0.0.1:8787';
+    const health = await fetch(root + '/health');
+    assert.deepEqual(await health.json(),{configured:false});
+    const common = {method:'POST',body:'[]'};
+    const blocked = await fetch(root + '/recommend',{...common,headers:{'Content-Type':'application/json'}});
+    assert.equal(blocked.status,403);
+    const unconfigured = await fetch(root + '/recommend',{...common,headers:{'Content-Type':'application/json',Origin:'chrome-extension://test'}});
+    assert.equal(unconfigured.status,503);
+  } finally { service.kill(); }
+});

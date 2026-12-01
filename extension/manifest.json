@@ -1,0 +1,52 @@
+{
+  "manifest_version": 3,
+  "background": {"service_worker":"background.js"},
+  "name": "Fiyatları Karşılaştır",
+  "version": "2.1.6",
+  "description": "TÜBİTAK 2209-A ürün ve varyant karşılaştırma prototipi",
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "permissions": [
+    "storage"
+  ],
+  "host_permissions": [
+    "https://www.trendyol.com/*", "https://trendyol.com/*",
+    "https://www.hepsiburada.com/*", "https://hepsiburada.com/*",
+    "https://www.n11.com/*", "https://n11.com/*",
+    "https://127.0.0.1/*"
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Fiyatları Karşılaştır",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png"
+    }
+  },
+  "web_accessible_resources": [{
+    "resources": ["results.html"],
+    "matches": ["https://www.trendyol.com/*", "https://trendyol.com/*", "https://www.hepsiburada.com/*", "https://hepsiburada.com/*", "https://www.n11.com/*", "https://n11.com/*"]
+  }],
+  "content_scripts": [
+    {
+      "matches": [
+        "https://www.trendyol.com/*", "https://trendyol.com/*",
+        "https://www.hepsiburada.com/*", "https://hepsiburada.com/*",
+        "https://www.n11.com/*", "https://n11.com/*"
+      ],
+      "js": [
+        "vendor/browser-polyfill.js",
+        "core.js",
+        "adapters/trendyol.js",
+        "adapters/hepsiburada.js",
+        "adapters/n11.js",
+        "sites.js",
+        "content-script.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ]
+}

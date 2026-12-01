@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <title>Fiyatları Karşılaştır</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body class="popup">
+  <div class="popup-header">
+    <img src="icons/icon48.png" alt="" width="28" height="28" class="popup-logo">
+    <div>
+      <h1>Fiyatları Karşılaştır</h1>
+      <p class="popup-sub">n11, Hepsiburada ve Trendyol ürün karşılaştırması</p>
+    </div>
+  </div>
+  <button id="open" type="button">Bu ürünü karşılaştır</button>
+  <p id="status" role="status"></p>
+  <details class="popup-details">
+    <summary>Sayfa erişim testi</summary>
+    <button id="inspect" type="button" class="secondary">Açık sayfanın verisini sınayın</button>
+    <pre id="inspection" class="inspection-box" aria-live="polite"></pre>
+  </details>
+  <script src="vendor/browser-polyfill.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

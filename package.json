@@ -1,0 +1,12 @@
+{
+  "name": "tubitak-2209a-fiyat-karsilastirma",
+  "version": "2.1.6",
+  "private": true,
+  "description": "TÜBİTAK 2209-A E-Ticaret Siteleri İçin Ürün ve Fiyat Karşılaştırma Tarayıcı Eklentisi",
+  "scripts": {
+    "test": "node --test research/core.test.mjs research/results.test.mjs research/catalog.test.mjs",
+    "build:firefox": "node research/build.mjs",
+    "evaluate": "node research/evaluate.mjs",
+    "start:server": "node server/server.mjs"
+  }
+}
