@@ -39,7 +39,7 @@ globalThis.Sites = (() => {
     if (percent && (value.startsWith('%') || percent[2])) return rating(percent[1],100);
     const explicit = value.match(/^(\d+(?:[.,]\d+)?)\s*\/\s*(\d+)$/);
     if (explicit) return rating(explicit[1],explicit[2]);
-    return /^\d+(?:[.,]\d+)?$/.test(value) && site.name !== 'n11' ? rating(value,10) : null;
+    return /^\d+(?:[.,]\d+)?$/.test(value) && (site.name !== 'n11' || Number(value.replace(',', '.')) <= 10) ? rating(value,10) : null;
   }
   function purchaseArea(doc, cart) {
     const heading = doc.querySelector('h1');
