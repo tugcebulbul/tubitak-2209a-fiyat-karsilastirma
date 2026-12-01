@@ -178,27 +178,9 @@
     position.insertAdjacentElement('afterend',host);
     mounted = {host,shadow};
   }
-  function focusRequestedSeller() {
-    if (site.name !== 'Hepsiburada' || typeof document.querySelectorAll !== 'function') return;
-    const target = new URL(location.href).searchParams.get('magaza');
-    if (!target) return;
-    const link = [...document.querySelectorAll('a[href*="/magaza/"],a[href*="magaza="]')].find(anchor => {
-      const href = anchor.getAttribute('href') ?? '';
-      return href.includes('/magaza/' + target) || href.includes('magaza=' + target);
-    });
-    const card = link?.closest?.('[class*="merchant" i],[class*="seller" i],li,article,tr,div');
-    if (!card?.scrollIntoView) return;
-    card.scrollIntoView({behavior:'smooth',block:'center'});
-    if (card.style) {
-      card.style.outline = '2px solid #1d4ed8';
-      card.style.outlineOffset = '4px';
-      card.style.borderRadius = '8px';
-    }
-  }
   new MutationObserver(() => {
     if (timer) return;
     timer = setTimeout(() => { timer = null; mount(); }, 250);
   }).observe(document.body, {childList:true,subtree:true});
   mount();
-  setTimeout(focusRequestedSeller, 600);
 })();

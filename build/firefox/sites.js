@@ -357,7 +357,7 @@ globalThis.Sites = (() => {
           product.isProductLive === false || product.isBundle || product.isPreOrder) return null;
       const seller = product.merchant;
       const requested = url.searchParams.get('magaza');
-      if (requested && ![seller?.id,seller?.urlPostfix].includes(requested)) return null;
+      if (requested && ![seller?.id,seller?.urlPostfix,seller?.name].some(v => v && (v === requested || Compare.clean(v) === Compare.clean(requested)))) return null;
       const sameSku = products.filter(item => String(item.sku).toLowerCase() === sku.toLowerCase());
       const knownOffer = sameSku.flatMap(item => [item.offers].flat()).find(offer => offer?.priceCurrency === 'TRY');
       const current = product.prices?.[0];
@@ -366,16 +366,15 @@ globalThis.Sites = (() => {
       const quotes = [];
       for (const item of Array.isArray(product.listings) ? product.listings : []) {
         const price = item.prices?.[0];
-        const slug = item.merchantInfo?.urlPostfix;
-        const sellerId = slug ?? item.merchantId ?? item.merchantInfo?.id;
+        const sellerId = item.merchantInfo?.urlPostfix ?? item.merchantId ?? item.merchantInfo?.id;
         if (item.isSalable !== true || item.isBundle || !sellerId || !item.merchantName || price?.currency !== 0 ||
             !Compare.price(price.value) || Compare.price(price.formattedPrice) !== price.value) continue;
         const link = new URL(url.origin + url.pathname);
-        if (slug) link.searchParams.set('magaza', slug);
+        link.searchParams.set('magaza', item.merchantName.trim());
         const score = rating(item.merchantInfo?.ratingSummary?.lifetimeRating,10);
         const source = 'Hepsiburada · kayıtlı satıcı teklifi';
         quotes.push({sellerId,sourceOfferId:item.listingId ?? null,sellerName:item.merchantName,
-          price:price.value,rawPrice:price.formattedPrice,currency:'TRY',sellerRating:score,productUrl:link.href,directSellerLink:Boolean(slug),
+          price:price.value,rawPrice:price.formattedPrice,currency:'TRY',sellerRating:score,productUrl:link.href,directSellerLink:true,
           fieldSource:{price:source,sellerName:source,...(score ? {sellerRating:source} : {})}});
       }
       return {price:current.value,rawPrice:current.formattedPrice,sellerName:seller.name,

@@ -390,3 +390,30 @@ test('n11 başlık uzantılı JSON-LD ve sidebar satıcı alanları okunur', () 
   assert.equal(extracted.sellerName,'CLASSİLETİŞİM');
   assert.deepEqual(extracted.sellerRating,{value:10,scale:10});
 });
+
+test('Hepsiburada satıcı teklifleri doğrudan ?magaza=SatıcıAdı bağlantısı üretir ve okur', () => {
+  const base = 'https://www.hepsiburada.com/apple-iphone-15-128-gb-mavi-p-HBCV00004X9ZCK';
+  const p = {'@type':'Product',name:'Apple iPhone 15 128 GB Mavi',sku:'HBCV00004X9ZCK',offers:{price:'56640.60',priceCurrency:'TRY'}};
+  const live = {
+    sku:'HBCV00004X9ZCK',isInStock:true,isProductLive:true,
+    merchant:{id:'1',urlPostfix:'ayfon',name:'AYFON',lifetimeRating:9.5},
+    prices:[{currency:0,value:56640.6,formattedPrice:'56.640,60'}],
+    listings:[{isSalable:true,isBundle:false,merchantId:'2',listingId:'L2',merchantName:'Gürgençler Apple Yetkili Satıcı',
+      merchantInfo:{urlPostfix:'gurgencler-apple-yetkili-satici',ratingSummary:{lifetimeRating:9.8}},
+      prices:[{currency:0,value:56227.5,formattedPrice:'56.227,50'}]}]
+  };
+  const doc = {querySelector:s => s === 'script[id="reduxStore"]' ? {textContent:JSON.stringify({productState:{product:live}})} : null,
+    querySelectorAll:s => s.startsWith('script') ? [{textContent:JSON.stringify(p)}] : []};
+  const extracted = Sites.extract(doc,base);
+  assert.equal(extracted.sellerQuotes.length,1);
+  assert.equal(extracted.sellerQuotes[0].productUrl,base + '?magaza=G%C3%BCrgen%C3%A7ler+Apple+Yetkili+Sat%C4%B1c%C4%B1');
+  assert.equal(extracted.sellerQuotes[0].directSellerLink,true);
+  const direct = Sites.extract({
+    querySelector:s => s === 'script[id="reduxStore"]' ? {textContent:JSON.stringify({productState:{product:{...live,
+      merchant:{id:'2',urlPostfix:'gurgencler-apple-yetkili-satici',name:'Gürgençler Apple Yetkili Satıcı',lifetimeRating:9.8},
+      prices:[{currency:0,value:56227.5,formattedPrice:'56.227,50'}]}}})} : null,
+    querySelectorAll:s => s.startsWith('script') ? [{textContent:JSON.stringify({...p,offers:{price:'56227.50',priceCurrency:'TRY'}})}] : []
+  }, extracted.sellerQuotes[0].productUrl);
+  assert.equal(direct.sellerName,'Gürgençler Apple Yetkili Satıcı');
+  assert.equal(direct.price,56227.5);
+});
