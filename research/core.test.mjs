@@ -417,3 +417,19 @@ test('Hepsiburada satıcı teklifleri doğrudan ?magaza=SatıcıAdı bağlantıs
   assert.equal(direct.sellerName,'Gürgençler Apple Yetkili Satıcı');
   assert.equal(direct.price,56227.5);
 });
+
+test('Tüm telefon markaları, ayakkabı türleri ve tekli şampuanlar doğru kategorize edilir', () => {
+  const extractTitle = (name, brand) => Sites.extract({
+    querySelector:() => null,
+    querySelectorAll:s => s.startsWith('script') ? [{textContent:JSON.stringify({'@type':'Product',name,brand})}] : []
+  },'https://www.hepsiburada.com/ornek-p-HB123');
+  const phone = extractTitle('Xiaomi 14T Pro 512 GB 12 GB RAM Siyah','Xiaomi');
+  assert.equal(phone.category,'phone');
+  assert.deepEqual(phone.variantAttributes,{storage:'512gb',color:'siyah',ram:'12'});
+  const shoe = extractTitle('Nike Mercurial Krampon 42.5 Numara Siyah','Nike');
+  assert.equal(shoe.category,'shoe');
+  assert.deepEqual(shoe.variantAttributes,{size:'42 5',color:'siyah'});
+  const shampoo = extractTitle('Kerastase Genesis Shampoo 250 ml','Kerastase');
+  assert.equal(shampoo.category,'care');
+  assert.deepEqual(shampoo.variantAttributes,{type:'sampuan',amount:'250ml',pack:'1'});
+});

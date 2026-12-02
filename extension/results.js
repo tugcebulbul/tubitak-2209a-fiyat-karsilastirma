@@ -84,6 +84,21 @@ function addRecord(record, discovery = 'Mağaza araması', sourcePage = record.p
   return offers.length - before;
 }
 function render() {
+  if (reference && $('#reference-offer')) {
+    const refPath = (() => { try { return new URL(reference.productUrl).pathname.replace(/\/$/, ''); } catch { return null; } })();
+    const matchRef = offers.find(o => o !== reference && Compare.sameOffer(reference, o)) ??
+      (reference.price == null ? offers.find(o => {
+        if (o === reference || o.sourceSite !== reference.sourceSite || !refPath) return false;
+        try { return new URL(o.productUrl).pathname.replace(/\/$/, '') === refPath; } catch { return false; }
+      }) : null);
+    if (matchRef) {
+      for (const k of ['price','rawPrice','currency','sellerName','sellerRating','productRating','reviewCount','brand','imageUrl']) {
+        if (reference[k] == null && matchRef[k] != null) reference[k] = matchRef[k];
+      }
+    }
+    $('#reference-offer').replaceChildren();
+    renderCard($('#reference-offer'), {...reference, isReference: true});
+  }
   const selected = Compare.top(reference,offers);
   recommendationShortlist = selected;
   const list = $('#offers');
@@ -134,7 +149,7 @@ async function getDoc(url) {
   const entry = {url,startedAt:Date.now()};
   audit.requests.push(entry);
   let response;
-  try { response = await fetch(url,{credentials:'omit',redirect:'error',cache:'no-store',signal:AbortSignal.timeout(5500)}); }
+  try { response = await fetch(url,{credentials:'omit',redirect:'error',cache:'no-store',signal:AbortSignal.timeout(4500)}); }
   catch (error) {
     entry.error = error.name === 'TimeoutError' ? 'Zaman aşımı' : 'Ağ hatası';
     throw error;
@@ -168,7 +183,7 @@ async function getDoc(url) {
   cache.set(url, {at:Date.now(),doc});
   return doc;
 }
-const delay = () => new Promise(resolve => setTimeout(resolve, 400));
+const delay = () => new Promise(resolve => setTimeout(resolve, 150));
 async function completeReview(site) {
   const matches = offers.filter(offer => offer.sourceSite === site.name && (offer === reference || Compare.match(reference,offer)));
   if (matches.some(offer => offer.productRating && offer.reviewCount != null)) return;
@@ -189,11 +204,11 @@ async function completeReview(site) {
     }
   } catch { /* review page can be unavailable */ }
 }
-async function collectPages(site, firstUrl) {
+async function collectPages(site, firstUrl, deadline = Infinity) {
   const candidates = new Set();
   const visited = new Set();
   let url = firstUrl;
-  for (let page = 0; url && page < 6 && !visited.has(url); page++) {
+  for (let page = 0; url && page < 6 && !visited.has(url) && candidates.size < 15 && Date.now() < deadline; page++) {
     visited.add(url);
     if (page) await delay();
     try {
@@ -205,7 +220,7 @@ async function collectPages(site, firstUrl) {
       return {links:[...candidates],incomplete:true,blocked:accessLimited(error)};
     }
   }
-  return {links:[...candidates],incomplete:Boolean(url)};
+  return {links:[...candidates],incomplete:Boolean(url) && candidates.size < 15};
 }
 async function search(site, query) {
   const run = {startedAt:Date.now(),queries:[],candidateUrls:[],detailsRead:0};
@@ -229,11 +244,13 @@ async function search(site, query) {
     }
     const lists = [];
     let incomplete = false;
+    const deadline = Date.now() + 10500;
     for (const term of queries.values()) {
+      if (Date.now() > deadline || lists.flat().length >= 8) break;
       run.queries.push(term);
       try {
         if (lists.length) await delay();
-        const result = await collectPages(site,'https://' + site.domain + site.path + encodeURIComponent(term));
+        const result = await collectPages(site,'https://' + site.domain + site.path + encodeURIComponent(term), deadline);
         lists.push(result.links);
         incomplete ||= result.incomplete;
         if (result.blocked) break;
@@ -245,39 +262,43 @@ async function search(site, query) {
         }
       }
     }
-    const sources = [...new Set(lists.flat())];
+    const sources = [...new Set(lists.flat())].slice(0, 12);
     run.candidateUrls = sources;
 
     let count = 0;
-    for (const candidate of sources) {
-      await delay();
-      try {
-        const doc = await getDoc(candidate);
-        const record = Sites.extract(doc,candidate,{reference});
-        if (record) {
-          addRecord(record,'Mağaza araması',candidate);
-          count++;
-          run.detailsRead++;
-          if (Compare.match(reference,record)) render();
-        } else audit.errors.push({url:candidate,error:'Ürün kaydı çıkarılamadı'});
-        const selectedColor = reference.variantAttributes?.color;
-        if (site.name === 'n11' && selectedColor && record?.category === 'phone' &&
-            !record.variantAttributes.color && Compare.iphoneFamily(record.title) === Compare.iphoneFamily(reference.title)) {
-          const option = Sites.links(doc,site,reference).find(input => {
-            const variant = new URL(input), original = new URL(candidate);
-            return variant.pathname === original.pathname && Compare.colorName(variant.searchParams.get('renk')) === Compare.colorName(selectedColor);
-          });
-          if (option) {
-            await delay();
-            const exact = Sites.extract(await getDoc(option),option);
-            if (exact) { addRecord(exact,'Mağaza araması',option); count++; run.detailsRead++; }
+    for (let i = 0; i < sources.length; i += 4) {
+      if (Date.now() > deadline) { incomplete = true; break; }
+      const batch = sources.slice(i, i + 4);
+      if (i > 0) await delay();
+      await Promise.allSettled(batch.map(async candidate => {
+        try {
+          const doc = await getDoc(candidate);
+          const record = Sites.extract(doc,candidate,{reference});
+          if (record) {
+            addRecord(record,'Mağaza araması',candidate);
+            count++;
+            run.detailsRead++;
+            if (Compare.match(reference,record)) render();
+          } else audit.errors.push({url:candidate,error:'Ürün kaydı çıkarılamadı'});
+          const selectedColor = reference.variantAttributes?.color;
+          if (site.name === 'n11' && selectedColor && record?.category === 'phone' &&
+              !record.variantAttributes.color && Compare.iphoneFamily(record.title) === Compare.iphoneFamily(reference.title)) {
+            const option = Sites.links(doc,site,reference).find(input => {
+              const variant = new URL(input), original = new URL(candidate);
+              return variant.pathname === original.pathname && Compare.colorName(variant.searchParams.get('renk')) === Compare.colorName(selectedColor);
+            });
+            if (option) {
+              await delay();
+              const exact = Sites.extract(await getDoc(option),option);
+              if (exact) { addRecord(exact,'Mağaza araması',option); count++; run.detailsRead++; }
+            }
           }
+        } catch (error) {
+          audit.errors.push({url:candidate,error:String(error)});
+          if (/HTTP (401|429)|Erişim sınırı/.test(String(error))) throw error;
+          incomplete = true;
         }
-      } catch (error) {
-        audit.errors.push({url:candidate,error:String(error)});
-        if (/HTTP (401|429)|Erişim sınırı/.test(String(error))) throw error;
-        incomplete = true;
-      }
+      }));
     }
     const records = offers.filter(offer => offer.sourceSite === site.name && offer.discovery === 'Mağaza araması');
     run.compared = records.length;

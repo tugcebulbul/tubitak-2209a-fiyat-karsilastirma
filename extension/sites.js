@@ -75,20 +75,21 @@ globalThis.Sites = (() => {
       return /^[a-z]+(?: [a-z]+){0,2}$/.test(label) ? label : null;
     }) ?? url.searchParams.get('renk') ?? text(doc, ['[itemprop="color"]','[data-testid="selected-color"]']);
     const colorValue = Compare.clean(selectedColor ?? product.color ?? props.get('renk'));
-    const titleColors = [...new Set((normalized.match(/\b(cosmic orange|kozmik turuncu|deep blue|abis|turuncu|glacier blue|buzul|glacier|black|white|blue|silver|burgundy|burgonya|siyah|beyaz|mavi|gri|kirmizi|yesil|mor|gul kurusu|pudra|pembe|bej|bordo|ekru|fildisi|fusya|lila|vizon|sari|kahverengi|lacivert|gumus|altin|titanyum)\b/g) ?? []).map(Compare.colorName))];
+    const titleColors = [...new Set((normalized.match(/\b(cosmic orange|kozmik turuncu|deep blue|abis|turuncu|glacier blue|buzul|glacier|gece yarisi|yildiz isigi|grafit|lavanta|turkuaz|krem|bakir|bronz|antrasit|haki|indigo|black|white|blue|silver|burgundy|burgonya|siyah|beyaz|mavi|gri|kirmizi|yesil|mor|gul kurusu|pudra|pembe|bej|bordo|ekru|fildisi|fusya|lila|vizon|sari|kahverengi|lacivert|gumus|altin|titanyum)\b/g) ?? []).map(Compare.colorName))];
     const titanium = value => value.match(/\btitanyum (siyah|beyaz|gri|mavi|gumus)\b/)?.[1] ??
       value.match(/\b(siyah|beyaz|gri|mavi|gumus) titanyum\b/)?.[1];
     const titaniumColor = titanium(colorValue || normalized);
     const color = titaniumColor ? 'titanyum ' + titaniumColor : Compare.colorName(colorValue) ||
       (titleColors.length === 1 ? titleColors[0] : null);
-    const selectedSize = doc.querySelector('select[name="beden"] option:checked,select[name="size"] option:checked,[aria-label="Beden"] [aria-selected="true"],[aria-label="Beden"] [aria-checked="true"],[aria-label="Numara"] [aria-selected="true"],[data-testid="size-selector"] [aria-pressed="true"],[data-testid="size-selector"] [aria-selected="true"]');
+    const selectedSize = doc.querySelector('select[name="beden"] option:checked,select[name="size"] option:checked,[aria-label="Beden"] [aria-selected="true"],[aria-label="Beden"] [aria-checked="true"],[aria-label="Numara"] [aria-selected="true"],[data-testid="size-selector"] [aria-pressed="true"],[data-testid="size-selector"] [aria-selected="true"],[data-testid="size-selector"] [class*="selected" i],.sp-itm.selected');
     const validSize = value => {
       const label = Compare.clean(value).replace(/^beden\s+|\s+beden$/g,'');
       return /^(?:\d{1,3}(?: \d{1,2})?|x{0,4}[sml]|[2-6]xl|standart|tek beden)$/.test(label) ? label : null;
     };
     const titleSize = normalized.match(/\b(\d{2}|x{0,4}[sml]|[2-6]xl) beden\b|\bbeden (\d{2}|x{0,4}[sml]|[2-6]xl)\b/);
     const sizeValue = validSize(selectedSize?.getAttribute('data-size') ?? selectedSize?.textContent) ??
-      labeledOption(doc,cart,'beden',validSize) ?? validSize(product.size ?? props.get('numara') ?? props.get('beden')) ?? validSize(titleSize?.[1] ?? titleSize?.[2]);
+      validSize(url.searchParams.get('beden') ?? url.searchParams.get('size')) ??
+      labeledOption(doc,cart,'beden',validSize) ?? validSize(product.size ?? props.get('numara') ?? props.get('ayakkabi numarasi') ?? props.get('beden')) ?? validSize(titleSize?.[1] ?? titleSize?.[2]);
     const storageText = String(props.get('dahili hafiza') ?? props.get('depolama kapasitesi') ?? title).replace(/\d+\s*GB\s*RAM/gi, '');
     const storageCandidates = [...Compare.clean(storageText).matchAll(/\b(\d+)\s*(gb|tb)\b/g)];
     const capacities = [...new Map(storageCandidates.filter(item => item[2] === 'tb' || Number(item[1]) >= 32)
@@ -96,7 +97,7 @@ globalThis.Sites = (() => {
     const storage = capacities.length === 1 ? capacities[0] : null;
     const smallCapacities = storageCandidates.filter(item => item[2] === 'gb' && Number(item[1]) < 32);
     const ram = Compare.clean(props.get('ram') ?? title).match(/\b(\d+)\s*gb(?:\s*ram)?\b/);
-    const care = normalized.match(/\b(sampuan(?:i)?|sac kremi|dus jeli|dis macunu|deodorant)\b/);
+    const care = normalized.match(/\b(sampuan(?:i)?|shampoo|sac kremi|dus jeli|dis macunu|deodorant)\b/);
     if (care) {
       const raw = title.toLocaleLowerCase('tr').replace(/×/g,'x');
       const units = {ml:'ml',lt:'ml',l:'ml',g:'g',gr:'g',kg:'g'};
@@ -109,18 +110,19 @@ globalThis.Sites = (() => {
       const statedPack = String(props.get('paket adedi') ?? props.get('adet') ?? '').match(/^\s*(\d+)(?:\s*adet)?\s*$/i)?.[1];
       const counts = [...new Set([...explicitPack,...(statedPack ? [statedPack] : [])].map(Number))];
       const mixed = /\b(?:hediyeli|seti|set|karma|coklu|avantaj paketi)\b/.test(normalized) || /\+/.test(raw) ||
-        new Set((normalized.match(/\b(sampuan(?:i)?|sac kremi|dus jeli|dis macunu|deodorant)\b/g) ?? []).map(type => type === 'sampuani' ? 'sampuan' : type)).size > 1;
+        new Set((normalized.match(/\b(sampuan(?:i)?|shampoo|sac kremi|dus jeli|dis macunu|deodorant)\b/g) ?? []).map(type => type === 'sampuani' || type === 'shampoo' ? 'sampuan' : type)).size > 1;
       const amount = !mixed && measured.length === 1 ? measured[0] : null;
-      const pack = !amount ? null : counts.length === 1 && counts[0] > 0 ? String(counts[0]) : null;
+      const pack = !amount ? null : counts.length === 1 && counts[0] > 0 ? String(counts[0]) : counts.length === 0 ? '1' : null;
       const refill = props.get('refill') ?? props.get('yedek dolum');
       const packaging = /\b(refill|yedek dolum|dolum poseti)\b/.test(normalized) || /^(evet|yes|true)$/i.test(refill ?? '');
-      return ['care',{type:care[1] === 'sampuani' ? 'sampuan' : care[1],amount,pack,...(packaging ? {packaging:'refill'} : {})}];
+      return ['care',{type:care[1] === 'sampuani' || care[1] === 'shampoo' ? 'sampuan' : care[1],amount,pack,...(packaging ? {packaging:'refill'} : {})}];
     }
-    if (/\b(ayakkabi|sneaker|sandalet|bot)\b/.test(normalized)) {
-      return ['shoe', {size:sizeValue || normalized.match(/\b(\d{2})\s*numara\b/)?.[1] || null, color}];
+    if (/\b(ayakkabi(?:si)?|sneaker|sandalet|bot|krampon|terlik|cizme|babet|loafer|makosen|espadril|stiletto|postal)\b/.test(normalized)) {
+      const numMatch = normalized.match(/\b(\d{2}(?: \d)?)\s*numara\b/);
+      return ['shoe', {size:sizeValue || numMatch?.[1] || null, color}];
     }
     if (/\b(tisort|gomlek|pantolon|ceket|elbise|abiye|nisanlik|sweatshirt)\b/.test(normalized)) return ['clothing', {size:sizeValue || null, color}];
-    if (/\b(telefon|iphone|galaxy|redmi|pixel|poco)\b/.test(normalized) && storage) {
+    if (/\b(telefon|iphone|galaxy|redmi|pixel|poco|xiaomi|huawei|honor|oppo|vivo|realme|oneplus|nothing|tecno|infinix|casper|reeder|general mobile|nokia|omix|samsung)\b/.test(normalized) && storage) {
       return ['phone', {storage:String(Number(storage[1]) * (storage[2] === 'tb' ? 1024 : 1)) + 'gb', color,
         ram:props.has('ram') ? ram?.[1] ?? null : normalized.match(/\b(\d+)\s*gb\s*ram\b/)?.[1] ?? (smallCapacities.length === 1 ? smallCapacities[0][1] : null)}];
     }
@@ -465,8 +467,15 @@ globalThis.Sites = (() => {
     }
     set('title', heading === title ? null : p.name, title);
     set('brand', typeof p.brand === 'string' ? p.brand : p.brand?.name, text(doc, ['[itemprop="brand"]']));
+    if (reference?.brand && (!record.brand || Compare.clean(record.brand) !== Compare.clean(reference.brand)) &&
+        new RegExp('(?:^|\\s)' + Compare.clean(reference.brand) + '(?:\\s|$)').test(Compare.clean(title))) {
+      record.brand = reference.brand;
+      fieldSource.brand = 'Ürün başlığı';
+    }
     const mpn = p.mpn ?? text(doc, ['[itemprop="mpn"]']);
-    set('model', p.mpn ?? p.model?.name ?? (typeof p.model === 'string' ? p.model : null), mpn);
+    const titleCode = title.match(/\b([A-Z]{1,4}\d{3,6}(?:-\d{2,4})?)\b/)?.[1] ?? null;
+    set('model', p.mpn ?? p.model?.name ?? (typeof p.model === 'string' ? p.model : null),
+      mpn ?? titleCode, mpn ? 'DOM' : 'Ürün başlığı');
     set('mpn', p.mpn, mpn);
     set('gtin', Compare.gtin(p.gtin ?? p.gtin13 ?? p.gtin14 ?? p.gtin12 ?? p.gtin8), Compare.gtin(text(doc, ['[itemprop^="gtin"]'])));
     set('sku', p.sku, text(doc, ['[itemprop="sku"]']));
@@ -491,7 +500,7 @@ globalThis.Sites = (() => {
     const activePrice = priceCandidates.map(readPriceSelector).find(Boolean);
     const embeddedPurchase = site.name === 'Hepsiburada' && !selected ? hepsiburadaState(doc,url,list) : null;
     const visiblePurchase = purchaseCart ? activePurchase(doc,purchaseCart,site) : null;
-    const openPurchase = visiblePurchase?.price ? visiblePurchase : (cart || visiblePurchase?.ambiguous ? null : embeddedPurchase);
+    const openPurchase = visiblePurchase?.price ? visiblePurchase : (visiblePurchase?.ambiguous ? null : embeddedPurchase);
     const liveTrendyol = Boolean(cart && site.name === 'Trendyol');
     if (liveTrendyol) record.liveTrendyol = true;
     const domPrice = openPurchase?.rawPrice ?? (purchaseCart ? null : activePrice?.value ?? selectedPrice);
@@ -509,7 +518,7 @@ globalThis.Sites = (() => {
     const domValue = domCurrency && Compare.price(domPrice);
     const sourceOffers = Array.isArray(p.offers) ? p.offers : [p.offers];
     const invalidAvailability = !openPurchase && sourceOffers.length === 1 && /OutOfStock|SoldOut|Discontinued/i.test(String(sourceOffers[0]?.availability));
-    const useStructured = !purchaseCart && !openPurchase && structuredPrice && (!domValue || (domValue === structuredPrice && domCurrency === offerCurrency));
+    const useStructured = (!purchaseCart || (!visiblePurchase?.price && !visiblePurchase?.ambiguous)) && !openPurchase && structuredPrice && (!domValue || (domValue === structuredPrice && domCurrency === offerCurrency));
     const sameCurrency = domCurrency === offerCurrency;
     const useDom = domValue && (Boolean(openPurchase) || !structuredPrice || (domValue === structuredPrice && sameCurrency));
     const useMeta = !purchaseCart && !domValue && !structuredPrice && sourceOffers.length <= 1 && explicitCurrency && Compare.price(metaPrice);
