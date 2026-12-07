@@ -37,17 +37,36 @@ globalThis.Compare = (() => {
   const similarity = (left,right) => textScores(left,right).score;
   const baseline = (a, b) => similarity(a.title, b.title) >= matching.baselineThreshold;
   const required = {
-    phone: ['storage', 'color'], shoe: [], care: ['amount', 'pack', 'type'], clothing: ['size', 'color'], general: []
+    phone: ['storage', 'color'], shoe: ['size', 'color'], care: ['amount', 'pack', 'type'], clothing: ['size', 'color'], general: []
   };
+  const supportsComparison = item => Object.hasOwn(required,item?.category);
+  const missingVariantFields = item => (required[item.category] ?? []).filter(key => !item.variantAttributes?.[key]);
+  const hasRequiredVariant = item => missingVariantFields(item).length === 0;
   function iphoneFamily(title) {
     const name = clean(title);
     if (/\b(kilif|ekran koruyucu|maket|replika|aksesuar)\b/.test(name)) return null;
     return name.match(/\biphone (?:\d+ (?:pro max|pro|plus|mini|e)\b|\d+\b|se\b|air\b)/)?.[0] ?? null;
   }
+  // Samsung Türkiye lists these model families under their 5G model names.
+  const galaxyDefaultNetwork = new Map([['a37','5g'],['a57','5g']]);
+  function galaxyIdentity(item) {
+    if (clean(item.brand) !== 'samsung') return null;
+    const title = clean(item.title);
+    if (/\b(tab|kilif|kapak|ekran koruyucu|aksesuar|uyumlu|replika|maket)\b/.test(title)) return null;
+    const models = [...new Set([...title.matchAll(/\bgalaxy\s+([asmf])\s?(\d{2})\b/g)].map(([,series,number]) => series + number))];
+    if (models.length !== 1) return null;
+    const [model] = models;
+    const networks = [...new Set(title.match(/\b(?:4\s?g|5\s?g|lte)\b/g)?.map(value => value.startsWith('5') ? '5g' : '4g'))];
+    const edition = (title.match(/\b(fe|fan edition|enterprise(?: edition)?|kurumsal|plus|ultra|lite|edge)\b/g) ?? [])
+      .map(value => value === 'fan edition' ? 'fe' : /^(enterprise|kurumsal)/.test(value) ? 'enterprise' : value);
+    if (/\bgalaxy\s+[asmf]\s?\d{2}\s*\+/i.test(item.title)) edition.push('plus');
+    return {model,network:networks.length > 1 ? 'ambiguous' : networks[0] ?? galaxyDefaultNetwork.get(model),
+      edition:[...new Set(edition)].sort().join(' ')};
+  }
   const listingCondition = title => clean(title).match(/\b(yenilenmis|ikinci el|teshir|outlet)\b/)?.[0] ?? '';
   function colorName(value) {
     const name = clean(value).replace(/\s+rengi$/, '');
-    const aliases = {glacier:'buzul', 'glacier blue':'buzul', black:'siyah', white:'beyaz', blue:'mavi',
+    const aliases = {'awesome graygreen':'cam yesili','awesome gray green':'cam yesili','cam yesil':'cam yesili',glacier:'buzul', 'glacier blue':'buzul', black:'siyah', white:'beyaz', blue:'mavi',
       red:'kirmizi', green:'yesil', grey:'gri', gray:'gri', silver:'gumus', burgundy:'burgonya',
       'cosmic orange':'kozmik turuncu', 'deep blue':'abis', midnight:'gece yarisi', starlight:'yildiz isigi',
       graphite:'grafit', lavender:'lavanta', cream:'krem', bronze:'bronz', anthracite:'antrasit', khaki:'haki'};
@@ -59,7 +78,7 @@ globalThis.Compare = (() => {
       .replace(/\b\d+(?:[.,]\d+)?\s*(?:ml|lt|l|gr|g|kg)\b/g,' ')
       .replace(/\b\d+\s*['’]?\s*(?:li|lı|lu|lü|adet|paket)\b/g,' '))
       .replace(/\bc vitamini\b/g,'vitamin c').replace(/\bceramides?\b/g,'seramid')
-      .replace(/\b(sac bakim sampuani?|sac bakim sampuan|kuru sampuan|mor sampuan|bebek sampuani?|sampuan|sampuani|shampoo|sac kremi|dus jeli|dis macunu|deodorant)\b/g,' ')
+      .replace(/\b(sac bakim sampuani?|sac bakim sampuan|sampuan|sampuani|shampoo|sac kremi|dus jeli|dis macunu|deodorant)\b/g,' ')
       .trim().split(/\s+/).sort().join(' ');
   }
   function attributeValue(value) {
@@ -69,6 +88,22 @@ globalThis.Compare = (() => {
     const [, amount, unit] = measurement;
     const [base,factor] = {tb:['gb',1024],lt:['ml',1000],l:['ml',1000],kg:['g',1000],gr:['g',1],watt:['w',1],cm:['mm',10],'inç':['inc',1]}[unit] ?? [unit,1];
     return Number(amount.replace(',','.')) * factor + base;
+  }
+  const variantAliases = {renk:'color',beden:'size',numara:'size','ayakkabi numarasi':'size','dahili hafiza':'storage',
+    'dahili depolama':'storage','depolama kapasitesi':'storage','ram kapasitesi':'ram','ram bellek':'ram',
+    hacim:'amount',miktar:'amount','paket adedi':'pack',adet:'pack','sac tipi':'hairType','sac turu':'hairType'};
+  function variantValue(key,value) {
+    if (key === 'color') return colorName(value);
+    const label = clean(value);
+    if (key === 'size') {
+      const fraction = String(value ?? '').trim().match(/^(\d+)\s+([12])\s*\/\s*3$/);
+      if (fraction) return fraction[1] + ' ' + fraction[2] + '/3';
+      return label.replace(/^(\d+) (\d{1,2})$/,(_,whole,decimal) => String(Number(whole+'.'+decimal)));
+    }
+    if (key === 'ram') return label.replace(/^(\d+)\s*(?:gb(?:\s*ram)?)?$/,'$1');
+    if (key === 'pack') return label.replace(/^(\d+)\s*(?:adet|paket)?$/,'$1');
+    if (key === 'type' && /^(sampuani?|shampoo)$/.test(label)) return 'sampuan';
+    return attributeValue(value);
   }
   const measurementPattern = /(?<![\p{L}\d])(\d+(?:[.,]\d+)?)\s*(tb|gb|ml|lt|l|kg|gr|g|watt|w|cm|mm|inç|inc|hz|mah|v)(?![\p{L}\d])/giu;
   function titleMeasurements(title) {
@@ -106,22 +141,51 @@ globalThis.Compare = (() => {
   }
   const genericColor = c => /^(cok renkli|renkli|karisik|multicolor)$/.test(colorName(c));
   const colorsConflict = (a, b) => a && b && !genericColor(a) && !genericColor(b) && colorName(a) !== colorName(b);
-  function dynamicConflict(a,b) {
-    const left = a.dynamicAttributes ?? {}, right = b.dynamicAttributes ?? {};
+  function shoeCode(item) {
+    if (item?.category !== 'shoe') return null;
+    for (const value of [item.mpn,item.model,item.title]) {
+      const code = clean(value).match(/\b([a-z]{2}\d{4})\b/)?.[1];
+      if (code) return code;
+    }
+    return null;
+  }
+  function shoeColorsConflict(a,b) {
+    const primary = value => colorName(value).replace(/^(cloud white|core black)\b.*$/, (_,color) => color === 'cloud white' ? 'beyaz' : 'siyah');
+    return colorsConflict(primary(a),primary(b));
+  }
+  function dynamicConflict(a,b,sameShoeCode) {
     const administrative = /^(fiyat|satici|magaza|kategori|stok|garanti|urun adi|kargo|kampanya|mensei)/;
-    return Object.keys(left).some(key => left[key] && right[key] && !administrative.test(key) &&
-      (/^(color|renk)$/.test(key) ? colorName(left[key]) !== colorName(right[key]) : attributeValue(left[key]) !== attributeValue(right[key])));
+    const normalize = item => {
+      const fields = {};
+      for (const [raw,value] of Object.entries(item.dynamicAttributes ?? {})) {
+        if (!value || administrative.test(raw)) continue;
+        const key = variantAliases[raw] ?? raw;
+        fields[key] ??= value;
+      }
+      return {...fields,...Object.fromEntries(Object.entries(item.variantAttributes ?? {}).filter(([,value]) => value))};
+    };
+    const left = normalize(a), right = normalize(b);
+    return Object.keys(left).some(key => left[key] && right[key] &&
+      !(sameShoeCode && key === 'cinsiyet' && [left[key],right[key]].map(clean).includes('unisex')) &&
+      variantConflict(key,left[key],right[key],sameShoeCode));
+  }
+  function variantConflict(key,a,b,sameShoeCode) {
+    if (key !== 'color') return variantValue(key,a) !== variantValue(key,b);
+    return (sameShoeCode ? shoeColorsConflict : colorsConflict)(a,b);
   }
   function match(a, b) {
     if (!a.category || a.category !== b.category || !required[a.category]) return false;
-    if (listingCondition(a.title) !== listingCondition(b.title) || dynamicConflict(a,b)) return false;
+    const shoeA = shoeCode(a), shoeB = shoeCode(b);
+    if (shoeA && shoeB && shoeA !== shoeB) return false;
+    const sameShoeCode = Boolean(shoeA && shoeA === shoeB && clean(a.brand) && clean(a.brand) === clean(b.brand));
+    if (listingCondition(a.title) !== listingCondition(b.title) || dynamicConflict(a,b,sameShoeCode)) return false;
     const signals = (title,pattern) => [...new Set(clean(title).match(pattern) ?? [])].sort().join(' ');
     for (const pattern of [/\b(kilif|kapak|uyumlu|yedek parca|sarj cihazi|aski|kutu)\b/g,/\b(pro|max|plus|mini|ultra|lite)\b/g]) {
       if (signals(a.title,pattern) !== signals(b.title,pattern)) return false;
     }
     const av = a.variantAttributes ?? {}, bv = b.variantAttributes ?? {};
     const keys = [...new Set([...Object.keys(av), ...Object.keys(bv)])];
-    if (keys.some(k => av[k] && bv[k] && (k === 'color' ? colorsConflict(av[k], bv[k]) : clean(av[k]) !== clean(bv[k])))) return false;
+    if (keys.some(k => av[k] && bv[k] && variantConflict(k,av[k],bv[k],sameShoeCode))) return false;
     if (required[a.category].some(k => !av[k] || !bv[k])) return false;
     if (a.category === 'care' && Boolean(av.packaging) !== Boolean(bv.packaging)) return false;
     if (a.category === 'general' && ((Number(av.pack) > 1 && !bv.pack) || (Number(bv.pack) > 1 && !av.pack))) return false;
@@ -137,6 +201,15 @@ globalThis.Compare = (() => {
       if (sameSeller && clothingName(a) && clothingName(a) === clothingName(b)) return true;
     }
     if (ab && bb && ab !== bb) return false;
+    const galaxyA = a.category === 'phone' ? galaxyIdentity(a) : null;
+    const galaxyB = b.category === 'phone' ? galaxyIdentity(b) : null;
+    if (galaxyA && galaxyB && (galaxyA.model !== galaxyB.model || galaxyA.edition !== galaxyB.edition ||
+        galaxyA.network === 'ambiguous' || galaxyB.network === 'ambiguous' ||
+        (galaxyA.network && galaxyB.network && galaxyA.network !== galaxyB.network))) return false;
+    if (a.category === 'care') {
+      const signals = item => [...new Set((clean(item.title).match(/\b(kuru|mor|bebek|cocuk|ketokonazol|kafein|2 si 1 arada)\b/g) ?? []))].sort().join(' ');
+      if (signals(a) !== signals(b)) return false;
+    }
     if (ag && ag === bg) return true;
     if (a.category === 'clothing' && ab && ab === bb && (!am || !bm || am === bm)) {
       const identity = item => clothingName(item).split(' ').filter(Boolean).sort().join(' ');
@@ -145,9 +218,13 @@ globalThis.Compare = (() => {
     }
     if (a.category === 'general') return generalMatch(a,b,av,bv,keys,ab);
     if (ai && ai === bi && /^iphone \d+\b/.test(ai) && (!ab || ab === 'apple') && (!bb || bb === 'apple')) return true;
+    if (sameShoeCode) return true;
+    if (a.category === 'shoe' && (genericColor(av.color) || genericColor(bv.color))) return false;
     if ((am && bm && am !== bm) || !ab || ab !== bb) return false;
     if (a.category === 'phone' && Boolean(av.ram) !== Boolean(bv.ram)) return false;
     if (am && am === bm) return true;
+    if (galaxyA && galaxyB && av.ram && bv.ram && galaxyA.network && galaxyA.network !== 'ambiguous' &&
+        galaxyA.network === galaxyB.network && !genericColor(av.color) && !genericColor(bv.color)) return true;
     if (a.category === 'care') {
       const left = careIdentity(a.title), right = careIdentity(b.title);
       return Boolean(left && right && left !== ab && right !== bb && (left === right || similarity(left, right) >= 0.65));
@@ -193,8 +270,9 @@ globalThis.Compare = (() => {
       modelMatch:compare(clean(reference.mpn || reference.model),clean(offer.mpn || offer.model)),
       brandMatch:compare(clean(reference.brand),clean(offer.brand)),
       categoryMatch:compare(reference.category,offer.category)};
-    const mismatch = Object.keys(left).some(key => left[key] && right[key] &&
-      (key === 'color' ? colorsConflict(left[key], right[key]) : clean(left[key]) !== clean(right[key])));
+    const code = shoeCode(reference);
+    const sameShoeCode = Boolean(code && code === shoeCode(offer) && clean(reference.brand) && clean(reference.brand) === clean(offer.brand));
+    const mismatch = Object.keys(left).some(key => left[key] && right[key] && variantConflict(key,left[key],right[key],sameShoeCode));
     const missing = (required[reference.category] ?? []).some(key => !left[key] || !right[key]);
     metrics.variantMatch = mismatch ? false : missing ? null : true;
     if (offer !== reference && !match(reference,offer)) {
@@ -220,7 +298,7 @@ globalThis.Compare = (() => {
 
   function recommendationPayload(offers) {
     return offers.map(({id, price, currency, productRating, sellerRating, reviewCount}) =>
-      ({id, price, currency, productRating, sellerRating, reviewCount}));
+      ({id, price, currency, productRating:productRating ?? null, sellerRating:sellerRating ?? null, reviewCount:reviewCount ?? null}));
   }
   const reasons = ['price', 'productRating', 'sellerRating', 'reviewCount'];
   const reasonLabels = {price: 'Fiyat', productRating: 'Ürün puanı', sellerRating: 'Satıcı puanı', reviewCount: 'Değerlendirme sayısı'};
@@ -242,5 +320,5 @@ globalThis.Compare = (() => {
       reasonLabels[field] + ' ' + (field === 'price' ? value.toLocaleString('tr-TR') + ' TL' : value + (scale ? '/' + scale : ''))).join(', ');
     return {id: selected.id, detail, missing: missing.map(key => reasonLabels[key])};
   }
-  return {clean, price, gtin, similarity, baseline, iphoneFamily, colorName, careIdentity, clothingName, match, classify, offerId, sameOffer, top, recommendationPayload, recommendation, reasons};
+  return {clean, price, gtin, similarity, baseline, iphoneFamily, colorName, careIdentity, clothingName, match, classify, offerId, sameOffer, top, recommendationPayload, recommendation, reasons, supportsComparison, hasRequiredVariant, missingVariantFields, shoeCode};
 })();

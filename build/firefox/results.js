@@ -12,6 +12,11 @@ if (embedded) {
 const TRY = new Intl.NumberFormat('tr-TR', {style:'currency', currency:'TRY'});
 const offers = [];
 const cache = new Map();
+const fetchedPages = new WeakMap();
+const extractFetched = (doc,url,options) => Sites.extract(doc,fetchedPages.get(doc) ?? url,options);
+const sellerPages = new Map();
+const checkedSellerPages = new Set();
+let comparisonFinished = false;
 const marketStatus = new Map();
 const searchRuns = new Map();
 const audit = {startedAt:new Date().toISOString(),requests:[],errors:[],recommendation:null};
@@ -26,14 +31,16 @@ function add(parent, tag, text, className) {
   return node;
 }
 function status(text) { $('#notice').textContent = text; }
-function showMarkets() {
+function showMarkets(final = false) {
+  if (comparisonFinished && !final) return;
   const node = $('#markets');
   if (node) node.textContent = [...marketStatus].map(([site,state]) => site + ' · ' + state).join(' | ');
 }
 function diagnostics() {
   const candidates = offers.map(offer => ({
     site:offer.sourceSite,url:offer.productUrl,seller:offer.sellerName,origin:offer.discovery,
-    offerId:Compare.offerId(offer),rawPrice:offer.rawPrice ?? null,price:offer.price,
+    offerId:Compare.offerId(offer),model:offer.mpn ?? offer.model,variant:offer.variantAttributes,
+    rawPrice:offer.rawPrice ?? null,price:offer.price,priceIssue:offer.priceIssue ?? null,
     priceSelector:offer.priceSelector ?? null,priceComparison:offer.priceComparison ?? null,
     sourcePage:offer.sourcePage ?? offer.productUrl,fields:offer.fieldSource ?? {},
     ...Compare.classify(reference,offer)
@@ -67,15 +74,27 @@ function validProductLink(record) {
   } catch { return false; }
 }
 function addRecord(record, discovery = 'Mağaza araması', sourcePage = record.productUrl) {
-  if (!validProductLink(record)) return 0;
+  if (comparisonFinished || !validProductLink(record)) return 0;
   const before = offers.length;
   record.discovery = discovery;
   record.sourcePage = sourcePage;
-  const {sellerQuotes = [], ...fields} = record;
+  const {sellerQuotes = [], sellerLinks = [], ...fields} = record;
+  if (Compare.match(reference,record)) {
+    for (const lead of sellerLinks) {
+      if (validProductLink({sourceSite:record.sourceSite,productUrl:lead.productUrl}) && !sellerPages.has(lead.productUrl)) {
+        sellerPages.set(lead.productUrl,{sourceSite:record.sourceSite,...lead});
+      }
+    }
+  }
   if (discovery === 'Referans sayfa' || record.offerSellerVerified !== false) offers.push(record);
   for (const quote of sellerQuotes) {
     if (!quote.sellerName || !validProductLink({sourceSite:record.sourceSite,productUrl:quote.productUrl}) ||
         new URL(quote.productUrl).pathname.replace(/\/$/,'') !== new URL(record.productUrl).pathname.replace(/\/$/,'')) continue;
+    const sellerUrl = new URL(quote.productUrl);
+    if (quote.directSellerLink && (sellerUrl.searchParams.has('merchantId') || sellerUrl.searchParams.has('magaza'))) {
+      if (Compare.match(reference,record)) sellerPages.set(quote.productUrl,{sourceSite:record.sourceSite,...quote});
+      continue;
+    }
     const fieldSource = {...fields.fieldSource};
     for (const key of ['price','rawPrice','sellerName','sellerRating','currency']) delete fieldSource[key];
     offers.push({...fields,sellerId:null,sourceOfferId:null,rawPrice:null,priceSelector:null,priceComparison:null,sellerRating:null,
@@ -83,27 +102,22 @@ function addRecord(record, discovery = 'Mağaza araması', sourcePage = record.p
   }
   return offers.length - before;
 }
-function render() {
+function render(final = false) {
+  if (comparisonFinished && !final) return recommendationShortlist.length;
   if (reference && $('#reference-offer')) {
-    const refPath = (() => { try { return new URL(reference.productUrl).pathname.replace(/\/$/, ''); } catch { return null; } })();
-    const matchRef = offers.find(o => o !== reference && Compare.sameOffer(reference, o)) ??
-      (reference.price == null ? offers.find(o => {
-        if (o === reference || o.sourceSite !== reference.sourceSite || !refPath) return false;
-        try { return new URL(o.productUrl).pathname.replace(/\/$/, '') === refPath; } catch { return false; }
-      }) : null);
-    if (matchRef) {
-      for (const k of ['price','rawPrice','currency','sellerName','sellerRating','productRating','reviewCount','brand','imageUrl']) {
-        if (reference[k] == null && matchRef[k] != null) reference[k] = matchRef[k];
-      }
-    }
     $('#reference-offer').replaceChildren();
     renderCard($('#reference-offer'), {...reference, isReference: true});
   }
-  const selected = Compare.top(reference,offers);
+  const selected = Compare.supportsComparison(reference) && Compare.hasRequiredVariant(reference)
+    ? Compare.top(reference,offers) : [];
   recommendationShortlist = selected;
   const list = $('#offers');
   list.replaceChildren();
-  for (const offer of selected) renderCard(list,offer);
+  if (selected.length === 1 && selected[0].isReference) {
+    add(list,'p','Aynı varyant için başka doğrulanmış teklif bulunamadı.');
+  } else {
+    for (const offer of selected) renderCard(list,offer);
+  }
   if ($('#diagnostics')?.open) $('#diagnostics-data').textContent = JSON.stringify(diagnostics(),null,2);
   return selected.length;
 }
@@ -144,28 +158,40 @@ function renderCard(list, offer) {
       ' · ' + new Date(offer.collectedAt).toLocaleString('tr-TR'), 'source-meta');
 
 }
-async function getDoc(url) {
-  if (cache.has(url) && Date.now() - cache.get(url).at < 120000) return cache.get(url).doc;
+async function getDoc(url, deadline = Infinity) {
+  const remaining = deadline - Date.now();
+  if (remaining <= 0) throw new Error('Tarama süresi doldu');
+  const cached = cache.get(url);
+  if (cached && Date.now() - cached.at < 120000) return cached.doc;
   const entry = {url,startedAt:Date.now()};
   audit.requests.push(entry);
+  const requested = new URL(url);
+  const trendyolProduct = Sites.sameProductPage(requested,requested) && Sites.siteOf(requested).name === 'Trendyol';
   let response;
-  try { response = await fetch(url,{credentials:'omit',redirect:'error',cache:'no-store',signal:AbortSignal.timeout(4500)}); }
+  try { response = await fetch(url,{credentials:'omit',redirect:trendyolProduct ? 'follow' : 'error',cache:'no-store',signal:AbortSignal.timeout(Math.min(4500,remaining))}); }
   catch (error) {
     entry.error = error.name === 'TimeoutError' ? 'Zaman aşımı' : 'Ağ hatası';
     throw error;
   } finally { entry.durationMs = Date.now() - entry.startedAt; }
+  const finalUrl = response.url ? new URL(response.url) : requested;
+  if (trendyolProduct && (!Sites.sameProductPage(requested,finalUrl) ||
+      ['merchantId','v','beden','size','variant','variantId','renk'].some(key => requested.searchParams.has(key) &&
+        requested.searchParams.get(key) !== finalUrl.searchParams.get(key)))) {
+    entry.error = 'Yönlendirmede ürün, satıcı veya varyant değişti';
+    throw new Error(entry.error);
+  }
+  if (finalUrl.href !== requested.href) entry.finalUrl = finalUrl.href;
   entry.status = response.status;
   entry.contentType = response.headers?.get('content-type') ?? null;
+  if (!response.ok) throw new Error('HTTP ' + response.status);
   let html;
   try { html = await response.text(); }
   catch (error) {
     entry.error = 'Yanıt gövdesi okunamadı';
-    if (!response.ok) throw new Error('HTTP ' + response.status);
     throw error;
   }
   entry.bytes = new TextEncoder().encode(html).byteLength;
   entry.durationMs = Date.now() - entry.startedAt;
-  if (!response.ok) throw new Error('HTTP ' + response.status);
   if (entry.contentType && !/^(text\/html|application\/xhtml\+xml)(;|$)/i.test(entry.contentType)) {
     entry.error = 'Beklenmeyen içerik türü';
     throw new Error(entry.error);
@@ -180,11 +206,12 @@ async function getDoc(url) {
     entry.error = 'Erişim kısıtlaması';
     throw new Error('Erişim sınırı');
   }
+  fetchedPages.set(doc,finalUrl.href);
   cache.set(url, {at:Date.now(),doc});
   return doc;
 }
 const delay = () => new Promise(resolve => setTimeout(resolve, 150));
-async function completeReview(site) {
+async function completeReview(site, deadline) {
   const matches = offers.filter(offer => offer.sourceSite === site.name && (offer === reference || Compare.match(reference,offer)));
   if (matches.some(offer => offer.productRating && offer.reviewCount != null)) return;
   const record = matches.find(offer => offer.productRating || offer.reviewCount != null) ?? matches[0];
@@ -193,7 +220,8 @@ async function completeReview(site) {
   if (!page) return;
   try {
     await delay();
-    const review = Sites.reviewStats(await getDoc(page));
+    const review = Sites.reviewStats(await getDoc(page,deadline));
+    if (comparisonFinished || Date.now() >= deadline) return;
     for (const key of ['productRating','reviewCount']) {
       if (record[key] == null && review[key] != null) {
         record[key] = review[key];
@@ -204,76 +232,65 @@ async function completeReview(site) {
     }
   } catch { /* review page can be unavailable */ }
 }
-async function collectPages(site, firstUrl, deadline = Infinity) {
-  const candidates = new Set();
-  const visited = new Set();
-  let url = firstUrl;
-  for (let page = 0; url && page < 6 && !visited.has(url) && candidates.size < 15 && Date.now() < deadline; page++) {
-    visited.add(url);
-    if (page) await delay();
-    try {
-      const doc = await getDoc(url);
-      for (const candidate of Sites.links(doc,site,reference)) candidates.add(candidate);
-      url = Sites.nextPage(doc,url,site);
-    } catch (error) {
-      if (!page) throw error;
-      return {links:[...candidates],incomplete:true,blocked:accessLimited(error)};
-    }
+function featureQuery(product, title, model) {
+  const variant = product.variantAttributes ?? {};
+  const label = model ? [product.brand,model].filter(Boolean).join(' ') : title.split(/\s+/).slice(0,7).join(' ');
+  if (product.category === 'phone') {
+    const family = Compare.iphoneFamily(title);
+    const storage = variant.storage?.replace(/(gb|tb)$/i,' $1');
+    const ram = variant.ram ? variant.ram + ' GB RAM' : null;
+    return [family || label,storage,ram,variant.color].filter(Boolean).join(' ');
   }
-  return {links:[...candidates],incomplete:Boolean(url) && candidates.size < 15};
+  if (product.category === 'shoe') {
+    const size = variant.size?.replace(/^(\d+) (\d+)$/,'$1.$2');
+    return [label,size,variant.color].filter(Boolean).join(' ');
+  }
+  if (product.category === 'care') {
+    const series = Compare.careIdentity(title).split(' ').slice(0,8).join(' ');
+    const amount = variant.amount?.replace(/(ml|g)$/i,' $1');
+    const count = variant.pack ? variant.pack + ' adet' : null;
+    return [series || label,'şampuan',amount,count].filter(Boolean).join(' ');
+  }
+  return [label,variant.size,variant.color,variant.capacity,variant.dimensions,variant.specifications,
+    variant.pack ? variant.pack + ' adet' : null].filter(Boolean).join(' ').slice(0,160);
 }
-async function search(site, query) {
+async function search(site, query, deadline) {
   const run = {startedAt:Date.now(),queries:[],candidateUrls:[],detailsRead:0};
   searchRuns.set(site.name,run);
   marketStatus.set(site.name,'Aranıyor');
   showMarkets();
   try {
     const model = reference.mpn || reference.model;
+    const shoeModel = Compare.shoeCode(reference);
     const attributes = reference.variantAttributes ?? {};
-    const family = Compare.iphoneFamily(reference.title);
-    const categoryQuery = reference.category === 'clothing' ?
-      [reference.brand,Compare.clothingName(reference).split(' ').slice(0,5).join(' '),attributes.color].filter(Boolean).join(' ') :
-      family && attributes.storage ? [family,attributes.storage.replace(/(gb|tb)$/,' $1'),attributes.color].filter(Boolean).join(' ') :
-      [query.split(/\s+/).slice(0,7).join(' '),attributes.amount,attributes.size,attributes.color].filter(Boolean).join(' ');
+    const barcode = Compare.gtin(reference.barcode ?? reference.gtin)?.replace(/^000000(?=\d{8}$)|^00(?=\d{12}$)|^0(?=\d{13}$)/,'');
+    const categoryQuery = featureQuery(reference,query,model || shoeModel);
     const coloredQuery = attributes.color && !Compare.clean(query).includes(Compare.clean(attributes.color))
       ? query + ' ' + attributes.color : null;
     const queries = new Map();
-    for (const term of [Compare.gtin(reference.gtin)?.replace(/^0(?=\d{13}$)/,''),reference.mpn,
-      model && [reference.brand,model].filter(Boolean).join(' '),coloredQuery,query,categoryQuery]) {
+    for (const term of [barcode,reference.mpn,shoeModel,model && [reference.brand,model].filter(Boolean).join(' '),
+      categoryQuery,coloredQuery,query]) {
       if (term && !queries.has(Compare.clean(term))) queries.set(Compare.clean(term),term);
     }
-    const lists = [];
-    let incomplete = false;
-    const deadline = Date.now() + 10500;
-    for (const term of queries.values()) {
-      if (Date.now() > deadline || lists.flat().length >= 8) break;
-      run.queries.push(term);
-      try {
-        if (lists.length) await delay();
-        const result = await collectPages(site,'https://' + site.domain + site.path + encodeURIComponent(term), deadline);
-        lists.push(result.links);
-        incomplete ||= result.incomplete;
-        if (result.blocked) break;
-      } catch (error) {
-        incomplete = true;
-        if (accessLimited(error)) {
-          if (!lists.length) throw error;
-          break;
-        }
-      }
-    }
-    const sources = [...new Set(lists.flat())].slice(0, 12);
-    run.candidateUrls = sources;
+    const searchUrl = term => 'https://' + site.domain + site.path + encodeURIComponent(term);
+    const pages = [...queries.values()].map(term => ({url:searchUrl(term),term,depth:1}));
+    const visited = new Set();
+    const pending = new Set();
+    const checked = new Set();
+    let count = 0, incomplete = false, blocked = false;
 
-    let count = 0;
-    for (let i = 0; i < sources.length; i += 4) {
-      if (Date.now() > deadline) { incomplete = true; break; }
-      const batch = sources.slice(i, i + 4);
-      if (i > 0) await delay();
-      await Promise.allSettled(batch.map(async candidate => {
+    async function verifyBatch() {
+      if (Date.now() >= deadline) return;
+      const batch = [...pending].slice(0,4);
+      for (const candidate of batch) {
+        pending.delete(candidate);
+        checked.add(candidate);
+        run.candidateUrls.push(candidate);
+      }
+      await Promise.all(batch.map(async candidate => {
         try {
-          const doc = await getDoc(candidate);
-          const record = Sites.extract(doc,candidate,{reference});
+          const doc = await getDoc(candidate, deadline);
+          const record = extractFetched(doc,candidate,{reference});
           if (record) {
             addRecord(record,'Mağaza araması',candidate);
             count++;
@@ -281,42 +298,134 @@ async function search(site, query) {
             if (Compare.match(reference,record)) render();
           } else audit.errors.push({url:candidate,error:'Ürün kaydı çıkarılamadı'});
           const selectedColor = reference.variantAttributes?.color;
-          if (site.name === 'n11' && selectedColor && record?.category === 'phone' &&
-              !record.variantAttributes.color && Compare.iphoneFamily(record.title) === Compare.iphoneFamily(reference.title)) {
+          const shoeSize = shoeModel && shoeModel === Compare.shoeCode(record) ? attributes.size : null;
+          const missingPhoneColor = site.name === 'n11' && selectedColor && record?.category === 'phone' &&
+            !record.variantAttributes.color && Compare.iphoneFamily(record.title) === Compare.iphoneFamily(reference.title);
+          if (shoeSize && Compare.match(reference,record)) {
+            const base = new URL(candidate);
+            const seller = url => url.searchParams.get('merchantId') ?? url.searchParams.get('magaza');
+            const alternates = Sites.links(doc,site,reference).filter(input => {
+              const url = new URL(input);
+              const size = Sites.sizeParameter(url);
+              return url.pathname === base.pathname && seller(url) && seller(url) !== seller(base) &&
+                (!size || Compare.clean(size) === Compare.clean(shoeSize)) && !checked.has(input);
+            });
+            for (const alternate of alternates) pending.add(alternate);
+          }
+          if (missingPhoneColor || (shoeSize && record.variantAttributes.size !== shoeSize)) {
             const option = Sites.links(doc,site,reference).find(input => {
               const variant = new URL(input), original = new URL(candidate);
-              return variant.pathname === original.pathname && Compare.colorName(variant.searchParams.get('renk')) === Compare.colorName(selectedColor);
+              if (!Sites.sameProductPage(variant,original)) return false;
+              if (missingPhoneColor) return Compare.colorName(variant.searchParams.get('renk')) === Compare.colorName(selectedColor);
+              const size = Sites.sizeParameter(variant);
+              return size && Compare.clean(size) === Compare.clean(shoeSize);
             });
-            if (option) {
+            let target = option;
+            if (!target && shoeSize && site.name === 'Trendyol' && !Sites.sizeParameter(new URL(candidate))) {
+              const url = new URL(candidate);
+              url.searchParams.set('v',shoeSize.replace(' ','.'));
+              target = url.href;
+            }
+            if (target && !checked.has(target)) {
               await delay();
-              const exact = Sites.extract(await getDoc(option),option);
-              if (exact) { addRecord(exact,'Mağaza araması',option); count++; run.detailsRead++; }
+              if (blocked || checked.has(target) || Date.now() >= deadline) return;
+              checked.add(target);
+              pending.delete(target);
+              run.candidateUrls.push(target);
+              const exact = extractFetched(await getDoc(target, deadline),target,{reference,verifySize:!option});
+              if (exact) { addRecord(exact,'Mağaza araması',target); count++; run.detailsRead++; render(); }
             }
           }
         } catch (error) {
           audit.errors.push({url:candidate,error:String(error)});
-          if (/HTTP (401|429)|Erişim sınırı/.test(String(error))) throw error;
+          blocked ||= accessLimited(error);
           incomplete = true;
         }
       }));
     }
+
+    while (pages.length && !blocked && Date.now() < deadline) {
+      const {url,term,depth} = pages.shift();
+      if (visited.has(url)) continue;
+      if (visited.size) await delay();
+      visited.add(url);
+      if (depth === 1) run.queries.push(term);
+      try {
+        const doc = await getDoc(url, deadline);
+        const candidates = Sites.links(doc,site,reference,{searchResults:true}).filter(candidate => !checked.has(candidate));
+        const prioritized = new Set([...candidates.slice(0,4),...pending,...candidates.slice(4)]);
+        pending.clear();
+        for (const candidate of prioritized) pending.add(candidate);
+        const next = Sites.nextPage(doc,url,site);
+        if (next && !visited.has(next)) pages.push({url:next,term,depth:depth+1});
+        if (pending.size && Date.now() < deadline) {
+          await delay();
+          await verifyBatch();
+        }
+        if (!blocked) blocked = await verifySellerPrices(site,deadline,true);
+      } catch (error) {
+        audit.errors.push({url,error:String(error)});
+        incomplete = true;
+        blocked = accessLimited(error);
+      }
+    }
+    while (pending.size && !blocked && Date.now() < deadline) {
+      await delay();
+      await verifyBatch();
+      if (!blocked) blocked = await verifySellerPrices(site,deadline,true);
+    }
+    if (!blocked) blocked = await verifySellerPrices(site,deadline);
+    const timedOut = Date.now() >= deadline && (pending.size > 0 || pages.length > 0 || run.sellersPending);
+    run.outcome = timedOut ? 'Süre doldu' : blocked ? 'Veri erişimi sınırlı' : incomplete ? 'Bazı sayfalar okunamadı' : 'Tarama tamamlandı';
     const records = offers.filter(offer => offer.sourceSite === site.name && offer.discovery === 'Mağaza araması');
     run.compared = records.length;
     run.accepted = records.filter(offer => !Compare.classify(reference,offer).reason).length;
-    marketStatus.set(site.name,incomplete ? 'Tarama kısmi' : run.accepted ? 'Teklif bulundu' :
-      count ? 'Doğrulanmış teklif yok' : sources.length ? 'Ürün verisi okunamadı' : 'Aday bağlantısı bulunamadı');
+    if (!comparisonFinished) marketStatus.set(site.name,blocked ? 'Veri erişimi sınırlı' : timedOut ? 'Süre doldu' : incomplete ? 'Bazı sayfalar okunamadı' : run.accepted ? 'Teklif bulundu' :
+      count ? 'Doğrulanmış teklif yok' : checked.size ? 'Ürün verisi okunamadı' : 'Aday bağlantısı bulunamadı');
     render();
   } catch (error) {
     audit.errors.push({site:site.name,error:String(error)});
-    marketStatus.set(site.name,accessLimited(error) ? 'Veri erişimi sınırlı' : 'Ağ veya veri hatası');
+    if (!comparisonFinished) marketStatus.set(site.name,accessLimited(error) ? 'Veri erişimi sınırlı' : 'Ağ veya veri hatası');
     render();
   } finally { run.durationMs = Date.now() - run.startedAt; showMarkets(); }
+}
+async function verifySellerPrices(site, deadline, singleBatch = false) {
+  if (marketStatus.get(site.name) === 'Veri erişimi sınırlı') return true;
+  const queue = [...sellerPages.values()].filter(quote => quote.sourceSite === site.name && !checkedSellerPages.has(quote.productUrl))
+    .sort((a,b) => (a.price ?? Infinity) - (b.price ?? Infinity));
+  const run = searchRuns.get(site.name);
+  let blocked = false;
+  for (let index = 0; index < queue.length && !blocked && Date.now() < deadline; index += 3) {
+    await Promise.all(queue.slice(index,index+3).map(async quote => {
+      checkedSellerPages.add(quote.productUrl);
+      try {
+        const doc = await getDoc(quote.productUrl,deadline);
+        const record = extractFetched(doc,quote.productUrl,{reference,expectedSeller:quote.sellerName,verifySize:quote.verifySize});
+        if (!record || record.offerSellerVerified === false || !Compare.match(reference,record) ||
+            Compare.clean(record.sellerName) !== Compare.clean(quote.sellerName) ||
+            record.currency !== 'TRY' || !Compare.price(record.price)) {
+          audit.errors.push({url:quote.productUrl,error:'Satıcı sayfasında güncel fiyat veya varyant doğrulanamadı'});
+          return;
+        }
+        addRecord({...record,sellerQuotes:[],sellerLinks:[]},'Satıcı sayfası',quote.productUrl);
+      } catch (error) {
+        blocked ||= accessLimited(error);
+        audit.errors.push({url:quote.productUrl,error:String(error)});
+      }
+    }));
+    render();
+    if (singleBatch) break;
+  }
+  if (run) run.sellersPending = queue.filter(quote => !checkedSellerPages.has(quote.productUrl)).length;
+  if (blocked && !comparisonFinished) marketStatus.set(site.name,'Veri erişimi sınırlı');
+  return blocked;
 }
 async function readOpenListings() {
   if (!api.tabs?.query || !api.tabs?.sendMessage) return;
   try {
     const tabs = await api.tabs.query({url:Sites.all.map(site => 'https://*.' + site.domain.slice(4) + '/*')});
     for (const tab of tabs) {
+      if (comparisonFinished) return;
       if (!tab.url || tab.id == null) continue;
       try {
         const url = new URL(tab.url);
@@ -332,12 +441,12 @@ async function readOpenListings() {
     }
   } catch { /* market search remains available */ }
 }
-async function readAuthorizedCatalog() {
+async function readAuthorizedCatalog(deadline) {
   const keys = ['title','brand','model','mpn','gtin','category','variantAttributes','dynamicAttributes'];
   const identity = Object.fromEntries(keys.map(key => [key,reference[key]]));
   try {
     const response = await fetch('https://127.0.0.1:8787/catalog/search',{
-      method:'POST',credentials:'omit',redirect:'error',signal:AbortSignal.timeout(8000),
+      method:'POST',credentials:'omit',redirect:'error',signal:AbortSignal.timeout(Math.max(1,Math.min(8000,deadline-Date.now()))),
       headers:{'Content-Type':'application/json'},body:JSON.stringify(identity)
     });
     audit.catalog = {status:response.status,accepted:0};
@@ -365,33 +474,53 @@ async function start() {
     reference = saved[storageKey];
     await api.storage.local.remove(storageKey);
     if (!reference) { status('Ürün sayfasından veya eklenti menüsünden karşılaştırmayı başlatın.'); return; }
-  addRecord(reference,'Referans sayfa');
-  $('#reference').textContent = reference.title;
-  if ($('#reference-offer')) renderCard($('#reference-offer'),{...reference,isReference:true});
-  render();
+    addRecord(reference,'Referans sayfa');
+    $('#reference').textContent = reference.title;
+    render();
 
-    if (!reference.category) {
-      status('Açık ürün gösteriliyor. Siteler arası eşleştirme için ürün bilgileri yetersiz.');
+    if (!Compare.supportsComparison(reference)) {
+      status('Karşılaştırma için ürün türü belirlenemedi.');
+      return;
+    }
+    if (!Compare.hasRequiredVariant(reference)) {
+      const labels = {size:'numara',color:'renk',storage:'depolama kapasitesi',amount:'miktar',pack:'paket adedi',type:'ürün türü'};
+      const missing = Compare.missingVariantFields(reference).map(key => labels[key] ?? key);
+      status('Doğrulanamayan ürün bilgisi: ' + missing.join(', ') + '. Ürün sayfasında ilgili seçeneği belirleyip tekrar karşılaştırın.');
       return;
     }
     const query = reference.title.replace(/\([^)]*(?:garantili|garanti)[^)]*\)/gi,'').trim();
     status('Pazaryerlerindeki adaylar inceleniyor…');
-    await Promise.allSettled([...Sites.all.map(async site => {
-      await search(site, query.slice(0, 140));
-      if (marketStatus.get(site.name) !== 'Veri erişimi sınırlı') await completeReview(site);
-      render();
-    }), readOpenListings().then(render), readAuthorizedCatalog()]);
-    const total = render();
-    if (total > 0 && $('#recommendation')) $('#recommendation').hidden = false;
-    const unavailable = Sites.all.filter(site => ['Veri erişimi sınırlı','Tarama kısmi','Ağ veya veri hatası'].includes(marketStatus.get(site.name))).map(site => site.name);
-    const searchNote = unavailable.length ? ' ' + unavailable.map(name =>
-      name + ': ' + ({'Veri erişimi sınırlı':'erişim reddedildi','Tarama kısmi':'arama kısmi',
-        'Ağ veya veri hatası':'ağ veya veri hatası'}[marketStatus.get(name)])).join(' · ') + '.' : '';
+    const deadline = Date.now() + 55000;
+    const signal = AbortSignal.timeout(55000);
+    const timeout = new Promise(resolve => signal.addEventListener('abort',resolve,{once:true}));
+    const scan = async () => {
+      await Promise.allSettled([...Sites.all.map(site => search(site,query.slice(0,140),deadline)),
+        readOpenListings().then(render), readAuthorizedCatalog(deadline)]);
+      if (Date.now() >= deadline) return;
+      await Promise.allSettled(Sites.all.map(async site => {
+        await verifySellerPrices(site,deadline);
+        if (Date.now() < deadline && marketStatus.get(site.name) !== 'Veri erişimi sınırlı') await completeReview(site,deadline);
+      }));
+    };
+    await Promise.race([scan(),timeout]);
+    comparisonFinished = true;
+    if (signal.aborted || Date.now() >= deadline) {
+      for (const [name,state] of marketStatus) {
+        if (state === 'Aranıyor' || searchRuns.get(name)?.sellersPending) marketStatus.set(name,'Süre doldu');
+      }
+      showMarkets(true);
+    }
+    const total = render(true);
+    if (total > 1 && $('#recommendation')) $('#recommendation').hidden = false;
+    const unavailable = Sites.all.filter(site => ['Süre doldu','Veri erişimi sınırlı','Bazı sayfalar okunamadı','Ağ veya veri hatası'].includes(marketStatus.get(site.name)));
+    const searchNote = unavailable.length ? ' ' + unavailable.map(({name}) => {
+      const count = searchRuns.get(name)?.detailsRead ?? 0;
+      const state = marketStatus.get(name);
+      return name + ' · ' + count + ' aday okundu · ' + (state === 'Veri erişimi sınırlı' ? 'erişim reddedildi' : state.toLocaleLowerCase('tr'));
+    }).join(' | ') + '.' : '';
     status((reference.sourceSite === 'Trendyol' && !Compare.price(reference.price)
       ? 'Açık Trendyol ilanının satın alma fiyatı doğrulanamadı.'
-      : reference.category === 'clothing' && (!reference.variantAttributes?.size || !reference.variantAttributes?.color)
-      ? 'Beden veya renk doğrulanamadı. Ürün sayfasında seçenekleri belirleyip tekrar karşılaştırın.'
-      : total === 5 ? '' : total === 1 && recommendationShortlist[0]?.isReference ? 'Yalnızca açık sayfanın fiyatı doğrulandı. Alternatif teklif bulunamadı.'
+      : total === 5 ? (searchNote ? 'En ucuz beş doğrulanmış teklif gösteriliyor.' : '') : total === 1 && recommendationShortlist[0]?.isReference ? 'Yalnızca açık sayfanın fiyatı doğrulandı. Alternatif teklif bulunamadı.'
       : total ? 'Aynı varyant için ' + total + ' fiyat doğrulandı.' :
       'Aynı ürün ve varyant için fiyatı doğrulanan teklif bulunamadı.') + searchNote);
 }

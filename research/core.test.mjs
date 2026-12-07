@@ -433,3 +433,287 @@ test('Tüm telefon markaları, ayakkabı türleri ve tekli şampuanlar doğru ka
   assert.equal(shampoo.category,'care');
   assert.deepEqual(shampoo.variantAttributes,{type:'sampuan',amount:'250ml',pack:'1'});
 });
+
+test('Galaxy A57 aynı varyantı üç mağazada farklı başlıklarla eşleşir', () => {
+  const variantAttributes = {color:'lila',ram:'8',storage:'256gb'};
+  const reference = {brand:'Samsung',category:'phone',currency:'TRY',price:31799,variantAttributes,
+    title:'Samsung Galaxy A57 8 GB 256 GB (Samsung Türkiye Garantili)',sourceSite:'n11',
+    productUrl:'https://www.n11.com/urun/samsung-galaxy-a57-8-gb-256-gb-samsung-turkiye-garantili-123382026?magaza=n11&renk=lila'};
+  const hb = {...reference,title:'Samsung Galaxy A57 5G 256 GB 8 GB RAM (Samsung Türkiye Garantili) - Lila',
+    sourceSite:'Hepsiburada',price:32033.1,
+    productUrl:'https://www.hepsiburada.com/samsung-galaxy-a57-5g-256-gb-8-gb-ram-samsung-turkiye-garantili-lila-p-HBCV0000DU6673'};
+  const ty = {...reference,title:'Samsung Galaxy A57 5G 8GB/256GB Lila Cep Telefonu',sourceSite:'Trendyol',price:31999,
+    productUrl:'https://www.trendyol.com/samsung/galaxy-a57-5g-8gb-256gb-lila-cep-telefonu-p-1129889928?merchantId=968'};
+  assert.deepEqual(Compare.top(reference,[hb,reference,ty]).map(offer => offer.sourceSite),['n11','Trendyol','Hepsiburada']);
+  for (const patch of [{color:'gri'}, {color:'renkli'}, {ram:'12'}, {ram:null}, {storage:'128gb'}]) {
+    assert.equal(Compare.match(reference,{...hb,variantAttributes:{...variantAttributes,...patch}}),false);
+  }
+  for (const title of ['Samsung Galaxy A56 5G', 'Samsung Galaxy A57 4G', 'Samsung Galaxy A57 5G Enterprise Edition',
+    'Samsung Galaxy A57 5G kılıf', 'Samsung Galaxy A57 5G 4G']) {
+    assert.equal(Compare.match(reference,{...hb,title}),false);
+  }
+  assert.equal(Compare.match({...reference,title:'Samsung Galaxy A14 8 GB 256 GB'},
+    {...hb,title:'Samsung Galaxy A14 5G 8 GB 256 GB'}),false);
+});
+
+test('Duramo RC teklifinde model kodu ve seçili ayakkabı numarası doğrulanır', () => {
+  const n11 = 'https://www.n11.com/urun/adidas-duramo-rc-unisex-ayakkabi-id2702-cok-renkli-44597576?numara=42-5&magaza=sporthink';
+  const ty = 'https://www.trendyol.com/adidas/duramo-rc-erkek-beyaz-kosu-ayakkabisi-id2702-p-766897406';
+  const page = (name,size) => ({
+    querySelector:() => null,
+    querySelectorAll:selector => selector.startsWith('script') ? [{textContent:JSON.stringify({
+      '@type':'Product',name,size,brand:'Adidas',offers:{'@type':'Offer',price:2500,priceCurrency:'TRY'}
+    })}] : []
+  });
+  const reference = Sites.extract(page('Adidas Duramo RC Unisex Ayakkabı ID2702 Çok Renkli'),n11);
+  assert.equal(new URL(reference.productUrl).searchParams.get('numara'),'42-5');
+  assert.deepEqual(reference.variantAttributes,{size:'42 5',color:'cok renkli'});
+  assert.deepEqual(Sites.links({querySelectorAll:selector => selector === 'a[href]' ?
+    [{getAttribute:() => n11 + '&utm_source=x'}] : []},Sites.siteOf(new URL(n11))),[
+    'https://www.n11.com/urun/adidas-duramo-rc-unisex-ayakkabi-id2702-cok-renkli-44597576?magaza=sporthink&numara=42-5'
+  ]);
+  const name = 'adidas Duramo RC Erkek Beyaz Koşu Ayakkabısı (ID2702)';
+  const offer = (title,size,url=ty) => Sites.extract(page(title,size),url,{reference});
+  assert.equal(Compare.match(reference,offer(name,'42,5')),true);
+  assert.equal(Compare.match(reference,offer(name.replace('ID2702','ID2707'),'42,5')),false);
+  assert.equal(Compare.match(reference,offer(name,'42 2/3')),false);
+  assert.equal(Compare.match(reference,offer(name,'38',ty+'?size=42-5')),false);
+  assert.equal(Compare.match(reference,offer(name,null,ty+'?size=42-5')),false);
+});
+
+test('Trendyol ayakkabısında yalnız görünen numara ile seçili numara ayrılır', () => {
+  const url = 'https://www.trendyol.com/adidas/duramo-rc-beyaz-kosu-ayakkabisi-p-766897406?merchantId=108994';
+  const cart = {};
+  const label = {textContent:'Beden:',nextElementSibling:{textContent:'42'},compareDocumentPosition:() => 4,closest:() => null};
+  const scope = {tagName:'DIV',contains:node => node === cart,querySelectorAll:selector => selector.includes('label') ? [label] : []};
+  const heading = {textContent:'adidas Duramo RC Beyaz Koşu Ayakkabısı',parentElement:scope,compareDocumentPosition:() => 4,getAttribute:() => null};
+  let selected = null;
+  const doc = {querySelector:selector => selector === 'h1' ? heading : selector.includes('.variant-item.selected') ? selected : null,
+    querySelectorAll:() => []};
+  const read = () => Sites.extract(doc,url,{cart});
+  assert.deepEqual(Compare.missingVariantFields(read()),['size']);
+  selected = {textContent:'42',getAttribute:() => null};
+  assert.deepEqual(read().variantAttributes,{size:'42',color:'beyaz'});
+  selected = null;
+  label.textContent = 'Beden:\n 42,5';
+  assert.equal(read().variantAttributes.size,'42 5');
+});
+
+test('Ekrandaki Trendyol v seçimi ve n11 satın alma alanı doğru numarayı verir', () => {
+  const ty = 'https://www.trendyol.com/adidas/duramo-rc-beyaz-kosu-ayakkabisi-p-766897406?merchantId=1052758&v=44';
+  const n11 = 'https://www.n11.com/urun/adidas-duramo-rc-unisex-ayakkabi-id2702-cok-renkli-44597576?numara=42-5&magaza=sporthink';
+  const doc = {querySelector:() => null,querySelectorAll:selector => selector.startsWith('script') ?
+    [{textContent:JSON.stringify({'@type':'Product',name:'Adidas Duramo RC Beyaz Koşu Ayakkabısı',description:'ID2702 / Duramo RC',brand:'Adidas'})}] : []};
+  const trendyol = Sites.extract(doc,ty);
+  assert.equal(trendyol.variantAttributes.size,'44');
+  assert.equal(Compare.shoeCode(trendyol),'id2702');
+  assert.equal(trendyol.productUrl,ty);
+  const cart = {};
+  const option = {textContent:'Ürün Seçenekleri\n42\nDeğiştir',compareDocumentPosition:() => 4,closest:() => null};
+  const scope = {tagName:'DIV',contains:node => node === cart,querySelectorAll:selector => selector.includes('button,[role') ? [option] : []};
+  const heading = {textContent:'Adidas Duramo RC Unisex Ayakkabı ID2702 Çok Renkli',parentElement:scope,compareDocumentPosition:() => 4,getAttribute:() => null};
+  const brand = {textContent:'Adidas',getAttribute:() => null};
+  const reference = Sites.extract({querySelector:selector => selector === 'h1' ? heading : selector === '[itemprop="brand"]' ? brand : null,
+    querySelectorAll:() => []},n11,{cart});
+  assert.equal(reference.variantAttributes.size,'42');
+  assert.equal(new URL(reference.productUrl).searchParams.has('numara'),false);
+  assert.equal(Compare.match(reference,trendyol),false);
+  assert.equal(Compare.match(reference,Sites.extract(doc,ty.replace('v=44','v=42'),{reference})),true);
+});
+
+test('Hepsiburada İngilizce ID2702 ilanındaki 42 numara ve satıcı teklifleri okunur', () => {
+  const title = 'Adidas Performance ID2702 Duramo RC Shoes';
+  const url = 'https://www.hepsiburada.com/adidas-performance-id2702-duramo-rc-shoes-p-HBCV0000516IP2';
+  const cart = {};
+  const label = {textContent:'Ayakkabı Numarası :42',compareDocumentPosition:() => 4,closest:() => null};
+  const scope = {tagName:'DIV',contains:node => node === cart,querySelectorAll:selector => selector.includes('label') ? [label] : []};
+  const heading = {textContent:title,parentElement:scope,compareDocumentPosition:() => 4,getAttribute:() => null};
+  const offer = (seller,price) => ({'@type':'Offer',price,priceCurrency:'TRY',seller:{name:seller}});
+  const structured = {'@type':'Product',name:title,brand:'Adidas',color:'Beyaz - Siyah',offers:[offer('Mağaza A',1791.99),offer('Mağaza B',2400)]};
+  const doc = {querySelector:selector => selector === 'h1' ? heading : selector.includes('#addToCart') ? cart : null,
+    querySelectorAll:selector => selector.startsWith('script') ? [{textContent:JSON.stringify(structured)}] : []};
+  const reference = {category:'shoe',title:'Adidas Duramo RC ID2702 Ayakkabı',brand:'Adidas',model:'ID2702',
+    variantAttributes:{size:'42',color:'cok renkli'},dynamicAttributes:{size:'42',color:'cok renkli'}};
+  const row = Sites.extract(doc,url,{reference});
+  assert.equal(row.category,'shoe');
+  assert.equal(row.variantAttributes.size,'42');
+  assert.equal(Compare.match(reference,row),true);
+  assert.deepEqual(row.sellerQuotes.map(quote => quote.price),[1791.99,2400]);
+  const ty = 'https://www.trendyol.com/adidas/duramo-rc-id2702-p-766897406?v=42';
+  const noSelection = {querySelector:() => null,querySelectorAll:selector => selector.startsWith('script') ?
+    [{textContent:JSON.stringify(structured)}] : []};
+  assert.equal(Sites.extract(noSelection,ty,{reference,verifySize:true}).variantAttributes.size,null);
+});
+
+test('Hepsiburada satıcı sayfası yeniden karşılaştırıldığında açık fiyatı okur', () => {
+  const url = 'https://www.hepsiburada.com/adidas-performance-id2702-duramo-rc-shoes-p-HBCV0000516IP2?magaza=sportive';
+  const title = 'Adidas Performance ID2702 Duramo RC Shoes';
+  const cart = {};
+  const element = textContent => ({textContent,getAttribute:() => null});
+  const label = {...element('Ayakkabı Numarası: 42'),compareDocumentPosition:() => 4,closest:() => null};
+  const root = {tagName:'DIV',contains:node => node === cart,querySelectorAll:selector => selector.includes('label') ? [label] : []};
+  const heading = {...element(title),parentElement:root,compareDocumentPosition:() => 4};
+  const current = element('2.249,00 TL');
+  const sideHeading = {...element('Diğer satıcılar'),compareDocumentPosition:() => 4};
+  const side = {...element('1.791,99 TL'),parentElement:{querySelector:() => null,querySelectorAll:() => [sideHeading]}};
+  const selectedColor = {parentElement:{textContent:'2.249,00 TL',querySelectorAll:() => [{}]}};
+  const old = {...element('2.400 TL'),closest:selector => selector.includes('line-through') ? {} : null};
+  const product = {'@type':'Product',name:title,sku:'HBCV0000516IP2',brand:'Adidas',color:'Beyaz - Siyah',
+    offers:{'@type':'Offer',price:2400,priceCurrency:'TRY',seller:{name:'Başka satıcı'}}};
+  const fields = {'h1':heading,'[data-testid="merchant-name"]':element('sportive'),'[data-test-id="merchant-rating"]':element('9,1'),
+    'img[alt^="Seçili Renk "]':selectedColor};
+  const doc = {querySelector:selector => fields[selector] ?? null,querySelectorAll:selector =>
+    selector.startsWith('script') ? [element(JSON.stringify(product))] : selector === '[data-test-id="price-current-price"]' ? [old,side] : selector === '[data-testid="price-current-price"]' ? [current] : []};
+  const result = Sites.extract(doc,url,{cart});
+  assert.equal(result.price,2249);
+  assert.equal(result.sellerName,'sportive');
+  assert.deepEqual(result.sellerRating,{value:9.1,scale:10});
+  assert.equal(result.variantAttributes.size,'42');
+  assert.equal(result.priceIssue,null);
+});
+
+test('Canlı Trendyol başlığında olmayan marka ve ID2702 açıklamadan tamamlanır', () => {
+  const url = 'https://www.trendyol.com/adidas/duramo-rc-beyaz-kosu-ayakkabisi-p-766897406?merchantId=105275&v=44';
+  const title = {textContent:'adidas Duramo RC Beyaz Koşu Ayakkabısı',getAttribute:() => null};
+  const description = {textContent:'Ürün Açıklaması',nextElementSibling:{textContent:'Adidas Unisex Koşu ve Antreman Ayakkabısı DURAMO RC U ID2702'}};
+  const doc = {querySelector:selector => selector === 'h1' ? title : null,
+    querySelectorAll:selector => selector === 'h2,h3,h4,[role="heading"]' ? [description] : []};
+  const offer = Sites.extract(doc,url);
+  assert.equal(offer.brand,'adidas');
+  assert.equal(Compare.shoeCode(offer),'id2702');
+  assert.equal(offer.variantAttributes.size,'44');
+  description.nextElementSibling.textContent += ' ID2707';
+  assert.equal(Compare.shoeCode(Sites.extract(doc,url)),null);
+});
+
+test('Hepsiburada Kazancımı gör 151 TL etiketini satış fiyatı olarak kullanmaz', () => {
+  const url = 'https://www.hepsiburada.com/adidas-performance-id2702-duramo-rc-shoes-p-HBCV0000516IP2?magaza=sportive';
+  const node = textContent => ({textContent,children:[],getAttribute:() => null,closest:() => null,compareDocumentPosition:() => 4});
+  const cart = {};
+  const savings = node('Kazancımı gör 151 TL');
+  const discount = {...node('151 TL'),parentElement:savings};
+  const original = {...node('2.400 TL'),closest:selector => selector.includes('strike') ? {} : null};
+  const current = node('2.249,00 TL');
+  let hasCurrent = true;
+  const row = {querySelectorAll:() => hasCurrent ? [current,original,discount] : [original,discount]};
+  savings.parentElement = row;
+  const root = {tagName:'DIV',contains:target => target === cart,querySelectorAll:selector =>
+    selector === 'button,span,div' ? [savings] : selector === 'span,div,strong,b,p,ins' ? [discount] : []};
+  const title = {...node('Adidas Performance ID2702 Duramo RC Shoes'),parentElement:root};
+  const fields = {'h1':title,'[data-testid="merchant-name"]':node('sportive')};
+  const doc = {querySelector:selector => fields[selector] ?? null,querySelectorAll:selector =>
+    selector === '[data-test-id="price-current-price"]' ? [discount] : []};
+  assert.equal(Sites.extract(doc,url,{cart}).price,2249);
+  hasCurrent = false;
+  assert.equal(Sites.extract(doc,url,{cart}).price,null);
+});
+
+test('Trendyol URL parametresi olmadan beden kutusundaki seçili 40 değerini okur', () => {
+  const url = 'https://www.trendyol.com/adidas/runblaze-m-kosu-yuruyus-ayakkabisi-p-888117513';
+  const cart = {};
+  const control = {textContent:'40 \ue9b4',getAttribute:() => null,closest:() => null,compareDocumentPosition:() => 4};
+  const scope = {tagName:'DIV',contains:node => node === cart,querySelectorAll:selector => selector.startsWith('select,[role="combobox"]') ? [control] : []};
+  const title = {textContent:'adidas RUNBLAZE M Koşu & Yürüyüş Ayakkabısı',parentElement:scope,getAttribute:() => null,compareDocumentPosition:()=>4};
+  const color = {textContent:'RN5-Siyah59',getAttribute:() => null};
+  const doc = {querySelector:selector => selector === 'h1' ? title : selector.includes('selected-color') ? color : null,querySelectorAll:() => []};
+  assert.equal(Sites.extract(doc,url,{cart}).variantAttributes.size,'40');
+  control.textContent = '40 41 42';
+  assert.equal(Sites.extract(doc,url,{cart}).variantAttributes.size,null);
+  control.value = '42,5';
+  assert.equal(Sites.extract(doc,url,{cart}).variantAttributes.size,'42 5');
+});
+
+test('Trendyol kampanyalı satıcı kartından satış fiyatı yerine doğrulanacak beden bağlantısı çıkarılır', () => {
+  const url = 'https://www.trendyol.com/adidas/runblaze-m-kosu-yuruyus-ayakkabisi-p-888117513';
+  const card = {getAttribute:() => url+'?boutiqueId=61&merchantId=1024&sav=true',
+    querySelectorAll:() => [{getAttribute:() => '/sr?mid=1024',textContent:'FLO'}]};
+  const payload = {'@type':'Product',name:'adidas RUNBLAZE M Siyah Ayakkabı',brand:'adidas',size:'40'};
+  const doc = {querySelector:() => null,querySelectorAll:selector => selector.startsWith('script') ?
+    [{textContent:JSON.stringify(payload)}] : selector === 'a[href*="merchantId="]' ? [card] : []};
+  const row = Sites.extract(doc,url);
+  assert.doesNotThrow(() => Sites.extract(doc,url+'?merchantId=1024',{expectedSeller:'FLO',reference:row}));
+  assert.deepEqual(row.sellerLinks,[{productUrl:url+'?boutiqueId=61&merchantId=1024&sav=true&v=40',sellerName:'FLO',verifySize:true}]);
+});
+
+test('Breaknet JQ8253: Trendyol adresindeki başlık değişse de aynı ilan ve seçili numara doğrulanır', () => {
+  const alias = 'https://www.trendyol.com/adidas/breaknet-sleek-beyaz-sneaker-p-939053792';
+  const canonical = 'https://www.trendyol.com/adidas/breaknet-sleek-kadin-spor-ayakkabi-jq8253-p-939053792';
+  assert.equal(Sites.sameProductPage(new URL(alias),new URL(canonical)),true);
+  assert.equal(Sites.sameProductPage(new URL(alias),new URL(canonical.replace('939053792','939053793'))),false);
+  const reference = {title:'Adidas Breaknet Sleek Kadın Spor Ayakkabı JQ8253',brand:'Adidas',category:'shoe',
+    variantAttributes:{size:'38',color:'cok renkli'}};
+  const load = size => {
+    const product = {'@type':'Product',name:'Adidas Breaknet Sleek JQ8253 Beyaz Sneaker',size,brand:'Adidas',
+      url:canonical,offers:{price:1900,priceCurrency:'TRY'}};
+    return Sites.extract({querySelector:()=>null,querySelectorAll:selector=>selector.startsWith('script') ?
+      [{textContent:JSON.stringify(product)}] : []},alias+'?v=38',{reference,verifySize:true});
+  };
+  assert.equal(Compare.match(reference,load('38')),true);
+  assert.equal(Compare.match(reference,load('36,5')),false);
+});
+
+test('Galaxy A37 ve A37 5G aynı depolama, RAM ve Çam Yeşili varyantında eşleşir', () => {
+  const phone = (name,url) => Sites.extract({querySelector:()=>null,querySelectorAll:selector=>selector.startsWith('script') ?
+    [{textContent:JSON.stringify({'@type':'Product',name,brand:'Samsung'})}] : []},url);
+  const n11 = phone('Samsung Galaxy A37 8 GB 256 GB Akıllı Telefon','https://www.n11.com/urun/samsung-galaxy-a37-123382261?renk=cam-yesili');
+  const trendyol = phone('Samsung Galaxy A37 5G 8GB/256GB Çam Yeşili Cep Telefonu','https://www.trendyol.com/samsung/galaxy-a37-p-1129889923');
+  assert.equal(trendyol.variantAttributes.color,'cam yesili');
+  assert.equal(Compare.match(n11,trendyol),true);
+  assert.equal(Compare.match(n11,{...trendyol,variantAttributes:{...trendyol.variantAttributes,storage:'128gb'}}),false);
+});
+
+test('Varyant değerleri birim ve alan adı farklarıyla karşılaştırılır', () => {
+  const phone = {category:'phone',title:'Atlas Z10 Telefon',brand:'Atlas',model:'Z10',
+    variantAttributes:{storage:'1 TB',ram:'8 GB RAM',color:'Black'}};
+  const equivalent = {...phone,variantAttributes:{storage:'1024gb',ram:'8',color:'siyah'}};
+  assert.equal(Compare.match(phone,equivalent),true);
+  assert.equal(Compare.match(phone,{...equivalent,variantAttributes:{...equivalent.variantAttributes,ram:'12'}}),false);
+  const shoe = {category:'shoe',title:'Adidas Atlas Ayakkabı JQ8253',brand:'Adidas',model:'JQ8253',
+    variantAttributes:{size:'42,5',color:'White'}};
+  assert.equal(Compare.match(shoe,{...shoe,variantAttributes:{size:'42-5',color:'beyaz'}}),true);
+  assert.equal(Compare.match(shoe,{...shoe,variantAttributes:{size:'42 2/3',color:'beyaz'}}),false);
+  assert.equal(Compare.match(shoe,{...shoe,variantAttributes:{size:'42,5',color:'siyah'}}),false);
+  const care = {category:'care',title:'Atlas Klasik Şampuan',brand:'Atlas',
+    variantAttributes:{type:'shampoo',amount:'0,4 L',pack:'1 adet'},dynamicAttributes:{'sac tipi':'Kuru saç'}};
+  const same = {...care,variantAttributes:{type:'sampuan',amount:'400ml',pack:'1'},dynamicAttributes:{'sac turu':'Kuru saç'}};
+  assert.equal(Compare.match(care,same),true);
+  assert.equal(Compare.match(care,{...same,dynamicAttributes:{'sac turu':'Yağlı saç'}}),false);
+  assert.equal(Compare.match(care,{...same,title:'Atlas Klasik Kuru Şampuan'}),false);
+  assert.equal(Compare.match(care,{...same,variantAttributes:{...same.variantAttributes,pack:'2'}}),false);
+});
+
+test('Telefon RAM ve kapasite değerleri başlıkta olmasa da özelliklerden okunur', () => {
+  const data = {'@type':'Product',name:'Atlas Z10 Telefon Siyah',brand:'Atlas',additionalProperty:[
+    {name:'Dahili Depolama',value:'256 GB'},{name:'RAM Kapasitesi',value:'8 GB'},{name:'Üretici Model Kodu',value:'Z10-TR'}]};
+  const doc = {querySelector:() => null,querySelectorAll:selector => selector.startsWith('script') ? [{textContent:JSON.stringify(data)}] : []};
+  const offer = Sites.extract(doc,'https://www.trendyol.com/atlas/z10-p-123');
+  assert.deepEqual(offer.variantAttributes,{storage:'256gb',ram:'8',color:'siyah'});
+  assert.equal(offer.mpn,'Z10-TR');
+});
+
+test('Arama adayları sonuç ızgarasıyla sınırlanır ve çelişen ayakkabı kodu elenir', () => {
+  const site = Sites.all.find(item => item.name === 'Trendyol');
+  const anchor = url => ({getAttribute:() => url});
+  const same = '/adidas/duramo-rc-id2707-p-760926017';
+  const unknown = '/adidas/duramo-rc-beyaz-kosu-ayakkabisi-p-123';
+  const other = '/adidas/duramo-rc-id2702-p-124';
+  const recommended = '/adidas/duramo-rc-id2707-p-125';
+  const grid = {querySelectorAll:() => [same,unknown,other].map(anchor)};
+  const doc = {querySelectorAll:selector => selector === site.searchGrid ? [grid] :
+    selector === 'a[href]' ? [same,unknown,other,recommended].map(anchor) : []};
+  const reference = {category:'shoe',title:'Adidas Duramo RC ID2707 Ayakkabı',model:'ID2707'};
+  assert.deepEqual(Sites.links(doc,site,reference,{searchResults:true}),[same,unknown].map(path=>'https://www.trendyol.com'+path));
+  assert.equal(Sites.links(doc,site,reference).length,4);
+});
+
+test('Arama sırasında açık telefon kapasitesi ve şampuan paketi uyuşmazlıkları elenir', () => {
+  const site = Sites.all.find(item => item.name === 'n11');
+  const find = (reference,paths) => Sites.links({querySelectorAll:selector =>
+    selector === 'a[href]' ? paths.map(path=>({getAttribute:()=>path})) : []},site,reference,{searchResults:true});
+  const phone = {category:'phone',title:'Apple iPhone 16 128 GB',variantAttributes:{storage:'128gb'}};
+  assert.deepEqual(find(phone,['/urun/apple-iphone-16-256gb-11','/urun/apple-iphone-16-128gb-12','/urun/apple-iphone-16-pro-128gb-13']),
+    ['https://www.n11.com/urun/apple-iphone-16-128gb-12']);
+  const shampoo = {category:'care',title:'Atlas Şampuan',variantAttributes:{amount:'400ml',pack:'1'}};
+  assert.deepEqual(find(shampoo,['/urun/atlas-sampuan-500ml-11','/urun/atlas-sampuan-400ml-2-adet-12','/urun/atlas-sampuan-400ml-13']),
+    ['https://www.n11.com/urun/atlas-sampuan-400ml-13']);
+});

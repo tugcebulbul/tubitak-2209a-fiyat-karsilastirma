@@ -3,6 +3,12 @@ globalThis.Sites = (() => {
   const all = Object.freeze(globalThis.MarketAdapters);
   const siteOf = url => url.protocol === 'https:' && !url.port && !url.username && !url.password
     ? all.find(site => site.domain === url.hostname || site.domain.slice(4) === url.hostname) : null;
+  function sameProductPage(a,b) {
+    const site = siteOf(a);
+    if (!site || site !== siteOf(b) || !site.product.test(a.pathname) || !site.product.test(b.pathname)) return false;
+    if (site.name === 'Trendyol') return a.pathname.match(/-p-(\d+)\/?$/)?.[1] === b.pathname.match(/-p-(\d+)\/?$/)?.[1];
+    return a.pathname.replace(/\/$/,'') === b.pathname.replace(/\/$/,'');
+  }
   const text = (doc, selectors) => {
     for (const selector of selectors) {
       const node = doc.querySelector(selector);
@@ -48,7 +54,7 @@ globalThis.Sites = (() => {
     while (root && !root.contains(cart)) root = root.parentElement;
     return root && !['BODY','HTML'].includes(root.tagName) ? {root,heading} : null;
   }
-  function labeledOption(doc, cart, option, normalize) {
+  function labeledOption(doc, cart, option, normalize, allowSibling = true) {
     const area = purchaseArea(doc,cart);
     const heading = area?.heading ?? doc.querySelector('h1');
     if (!heading || !cart) return null;
@@ -57,25 +63,62 @@ globalThis.Sites = (() => {
     for (const node of root.querySelectorAll('div,span,label,p,dt,strong,b,h2,h3,h4')) {
       if (!(heading.compareDocumentPosition(node) & 4) || !(node.compareDocumentPosition(cart) & 4) ||
           node.closest('[hidden],[aria-hidden="true"]')) continue;
-      const label = node.textContent.trim();
+      const label = node.textContent.trim().replace(/\s+/g,' ');
       if (label.length > 35) continue;
-      const match = label.match(new RegExp('^' + option + '(?:\\s*:\\s*(.*)|\\s+(.+)|$)','i'));
+      const match = label.match(new RegExp('^(?:' + option + ')(?:\\s*:\\s*(.*)|\\s+(.+)|$)','i'));
       if (!match) continue;
-      const size = normalize(match[1] || match[2] || node.nextElementSibling?.textContent);
+      const size = normalize(match[1] || match[2] || (allowSibling ? node.nextElementSibling?.textContent : null));
       if (size) sizes.add(size);
     }
     return sizes.size === 1 ? [...sizes][0] : null;
   }
+  function sizeParameter(url) {
+    return url.searchParams.get('beden') ?? url.searchParams.get('size') ?? url.searchParams.get('numara') ??
+      (siteOf(url)?.name === 'Trendyol' ? url.searchParams.get('v') : null);
+  }
+  function trendyolDropdownSize(doc,cart,normalize) {
+    const area = cart ? purchaseArea(doc,cart) : null;
+    const heading = area?.heading ?? doc.querySelector('h1');
+    if (!heading) return null;
+    const sizes = new Set();
+    for (const control of (area?.root ?? doc).querySelectorAll('select,[role="combobox"],[aria-haspopup="listbox"],input[list]')) {
+      if (!(heading.compareDocumentPosition(control) & 4) || (cart && !(control.compareDocumentPosition(cart) & 4)) ||
+          control.closest('[hidden],[aria-hidden="true"],[disabled],[aria-disabled="true"]')) continue;
+      const ariaLabel = control.getAttribute('aria-label');
+      if (!cart && !/\b(beden|numara|size)\b/.test(Compare.clean(control.parentElement?.parentElement?.textContent ?? ariaLabel))) continue;
+      const size = [control.selectedOptions?.[0]?.textContent, control.getAttribute('aria-valuetext'), control.value,
+        control.getAttribute('value'), ariaLabel, control.getAttribute('aria-expanded') !== 'true' ? control.textContent : null]
+        .map(normalize).find(Boolean);
+      if (size) sizes.add(size);
+    }
+    return sizes.size === 1 ? [...sizes][0] : null;
+  }
+  function n11SelectedSize(doc,cart,normalize) {
+    const area = purchaseArea(doc,cart);
+    const heading = area?.heading ?? doc.querySelector('h1');
+    if (!heading || !cart) return null;
+    const sizes = new Set();
+    for (const node of (area?.root ?? doc).querySelectorAll('button,[role="button"],label,div,span,strong,h2,h3,h4')) {
+      if (!(heading.compareDocumentPosition(node) & 4) || !(node.compareDocumentPosition(cart) & 4) ||
+          node.closest('[hidden],[aria-hidden="true"],dialog,[role="dialog"]')) continue;
+      const label = node.textContent.trim().replace(/\s+/g,' ');
+      if (label.length > 60) continue;
+      const current = /^(?:Ürün Seçenekleri\s*:?\s*)?(.+?)\s*Değiştir$/i.exec(label)?.[1];
+      const size = current && normalize(current);
+      if (size) sizes.add(size);
+    }
+    return sizes.size === 1 ? [...sizes][0] : null;
+  }
+  const shoeName = /\b(ayakkabi(?:si)?|shoe(?:s)?|sneaker(?:s)?|sandalet|bot|krampon|terlik|cizme|babet|loafer|makosen|espadril|stiletto|postal)\b/;
   function variants(title, product, doc, url, cart) {
     const normalized = Compare.clean(title);
-    const props = new Map((Array.isArray(product.additionalProperty) ? product.additionalProperty : [])
-      .filter(x => x?.name && x.value != null).map(x => [Compare.clean(x.name), String(x.value)]));
+    const props = new Map(Object.entries(technicalAttributes(doc,product,{}).values));
     const selectedColor = labeledOption(doc,cart,'renk',value => {
       const label = Compare.colorName(value);
       return /^[a-z]+(?: [a-z]+){0,2}$/.test(label) ? label : null;
     }) ?? url.searchParams.get('renk') ?? text(doc, ['[itemprop="color"]','[data-testid="selected-color"]']);
     const colorValue = Compare.clean(selectedColor ?? product.color ?? props.get('renk'));
-    const titleColors = [...new Set((normalized.match(/\b(cosmic orange|kozmik turuncu|deep blue|abis|turuncu|glacier blue|buzul|glacier|gece yarisi|yildiz isigi|grafit|lavanta|turkuaz|krem|bakir|bronz|antrasit|haki|indigo|black|white|blue|silver|burgundy|burgonya|siyah|beyaz|mavi|gri|kirmizi|yesil|mor|gul kurusu|pudra|pembe|bej|bordo|ekru|fildisi|fusya|lila|vizon|sari|kahverengi|lacivert|gumus|altin|titanyum)\b/g) ?? []).map(Compare.colorName))];
+    const titleColors = [...new Set((normalized.match(/\b(cam yesili|awesome graygreen|awesome gray green|cok renkli|multicolor|cosmic orange|kozmik turuncu|deep blue|abis|turuncu|glacier blue|buzul|glacier|gece yarisi|yildiz isigi|grafit|lavanta|turkuaz|krem|bakir|bronz|antrasit|haki|indigo|black|white|blue|silver|burgundy|burgonya|siyah|beyaz|mavi|gri|kirmizi|yesil|mor|gul kurusu|pudra|pembe|bej|bordo|ekru|fildisi|fusya|lila|vizon|sari|kahverengi|lacivert|gumus|altin|titanyum)\b/g) ?? []).map(Compare.colorName))];
     const titanium = value => value.match(/\btitanyum (siyah|beyaz|gri|mavi|gumus)\b/)?.[1] ??
       value.match(/\b(siyah|beyaz|gri|mavi|gumus) titanyum\b/)?.[1];
     const titaniumColor = titanium(colorValue || normalized);
@@ -83,28 +126,38 @@ globalThis.Sites = (() => {
       (titleColors.length === 1 ? titleColors[0] : null);
     const selectedSize = doc.querySelector('select[name="beden"] option:checked,select[name="size"] option:checked,[aria-label="Beden"] [aria-selected="true"],[aria-label="Beden"] [aria-checked="true"],[aria-label="Numara"] [aria-selected="true"],[data-testid="size-selector"] [aria-pressed="true"],[data-testid="size-selector"] [aria-selected="true"],[data-testid="size-selector"] [class*="selected" i],.sp-itm.selected');
     const validSize = value => {
+      const fraction = String(value ?? '').trim().match(/^(\d{2})\s+([12])\s*\/\s*3$/);
+      if (fraction) return fraction[1] + ' ' + fraction[2] + '/3';
       const label = Compare.clean(value).replace(/^beden\s+|\s+beden$/g,'');
       return /^(?:\d{1,3}(?: \d{1,2})?|x{0,4}[sml]|[2-6]xl|standart|tek beden)$/.test(label) ? label : null;
     };
     const titleSize = normalized.match(/\b(\d{2}|x{0,4}[sml]|[2-6]xl) beden\b|\bbeden (\d{2}|x{0,4}[sml]|[2-6]xl)\b/);
+    const trendyol = siteOf(url)?.name === 'Trendyol';
+    const selectedMarketSize = trendyol ? doc.querySelector(
+      '.variant-item.selected:not([aria-disabled="true"]),.size-option.selected:not([aria-disabled="true"]),[data-testid="size-option"][aria-checked="true"]') : null;
     const sizeValue = validSize(selectedSize?.getAttribute('data-size') ?? selectedSize?.textContent) ??
-      validSize(url.searchParams.get('beden') ?? url.searchParams.get('size')) ??
-      labeledOption(doc,cart,'beden',validSize) ?? validSize(product.size ?? props.get('numara') ?? props.get('ayakkabi numarasi') ?? props.get('beden')) ?? validSize(titleSize?.[1] ?? titleSize?.[2]);
-    const storageText = String(props.get('dahili hafiza') ?? props.get('depolama kapasitesi') ?? title).replace(/\d+\s*GB\s*RAM/gi, '');
+      validSize(selectedMarketSize?.getAttribute('data-size') ?? selectedMarketSize?.textContent) ??
+      (trendyol ? trendyolDropdownSize(doc,cart,validSize) : null) ??
+      labeledOption(doc,cart,'beden|numara|ayakkabı numarası|ayakkabı numara',validSize,!trendyol) ??
+      (siteOf(url)?.name === 'n11' && cart ? n11SelectedSize(doc,cart,validSize) : null) ??
+      validSize(sizeParameter(url)) ?? validSize(product.size ?? props.get('numara') ?? props.get('ayakkabi numarasi') ?? props.get('beden')) ?? validSize(titleSize?.[1] ?? titleSize?.[2]);
+    const storageText = String(props.get('dahili hafiza') ?? props.get('dahili depolama') ?? props.get('depolama kapasitesi') ?? props.get('dahili bellek') ?? title).replace(/\d+\s*GB\s*RAM/gi, '');
     const storageCandidates = [...Compare.clean(storageText).matchAll(/\b(\d+)\s*(gb|tb)\b/g)];
     const capacities = [...new Map(storageCandidates.filter(item => item[2] === 'tb' || Number(item[1]) >= 32)
       .map(item => [item[1] + item[2],item])).values()];
     const storage = capacities.length === 1 ? capacities[0] : null;
     const smallCapacities = storageCandidates.filter(item => item[2] === 'gb' && Number(item[1]) < 32);
-    const ram = Compare.clean(props.get('ram') ?? title).match(/\b(\d+)\s*gb(?:\s*ram)?\b/);
-    const care = normalized.match(/\b(sampuan(?:i)?|shampoo|sac kremi|dus jeli|dis macunu|deodorant)\b/);
+    const ramProperty = props.get('ram') ?? props.get('ram kapasitesi') ?? props.get('ram bellek');
+    const ram = Compare.clean(ramProperty).match(/^(\d+)\s*(?:gb(?:\s*ram)?)?$/);
+    const care = normalized.match(/\b(sampuan(?:i)?|shampoo|sac kremi|dus jeli|dis macunu|deodorant)\b/) ??
+      Compare.clean(props.get('urun tipi') ?? props.get('urun turu')).match(/^(sampuan(?:i)?|shampoo)$/);
     if (care) {
       const raw = title.toLocaleLowerCase('tr').replace(/×/g,'x');
       const units = {ml:'ml',lt:'ml',l:'ml',g:'g',gr:'g',kg:'g'};
       const amounts = value => [...String(value ?? '').toLocaleLowerCase('tr').replace(/×/g,'x')
         .matchAll(/(?<!\d)(\d+(?:[.,]\d+)?)\s*(ml|lt|l|gr|g|kg)(?=\b|x\s*\d)/g)]
         .map(([,size,unit]) => Number(size.replace(',','.')) * (['lt','l','kg'].includes(unit) ? 1000 : 1) + units[unit]);
-      const measured = [...new Set([...amounts(raw),...amounts(props.get('hacim') ?? props.get('miktar'))])];
+      const measured = [...new Set([...amounts(raw),...amounts(props.get('hacim') ?? props.get('miktar') ?? props.get('net miktar'))])];
       const explicitPack = [...raw.matchAll(/(?:\b(\d+)\s*x\s*(?=\d)|(?:ml|lt|l|gr|g|kg)\s*x\s*(\d+)\b|\b(\d+)\s*['’]?\s*(?:li|lı|lu|lü|adet|paket)\b)/g)]
         .map(match => match[1] ?? match[2] ?? match[3]);
       const statedPack = String(props.get('paket adedi') ?? props.get('adet') ?? '').match(/^\s*(\d+)(?:\s*adet)?\s*$/i)?.[1];
@@ -115,16 +168,17 @@ globalThis.Sites = (() => {
       const pack = !amount ? null : counts.length === 1 && counts[0] > 0 ? String(counts[0]) : counts.length === 0 ? '1' : null;
       const refill = props.get('refill') ?? props.get('yedek dolum');
       const packaging = /\b(refill|yedek dolum|dolum poseti)\b/.test(normalized) || /^(evet|yes|true)$/i.test(refill ?? '');
-      return ['care',{type:care[1] === 'sampuani' || care[1] === 'shampoo' ? 'sampuan' : care[1],amount,pack,...(packaging ? {packaging:'refill'} : {})}];
+      return ['care',{type:care[1] === 'sampuani' || care[1] === 'shampoo' ? 'sampuan' : care[1],amount,pack,...(packaging ? {packaging:'refill'} : {}),
+        ...(colorValue ? {color:Compare.colorName(colorValue)} : {})}];
     }
-    if (/\b(ayakkabi(?:si)?|sneaker|sandalet|bot|krampon|terlik|cizme|babet|loafer|makosen|espadril|stiletto|postal)\b/.test(normalized)) {
+    if (shoeName.test(normalized)) {
       const numMatch = normalized.match(/\b(\d{2}(?: \d)?)\s*numara\b/);
       return ['shoe', {size:sizeValue || numMatch?.[1] || null, color}];
     }
     if (/\b(tisort|gomlek|pantolon|ceket|elbise|abiye|nisanlik|sweatshirt)\b/.test(normalized)) return ['clothing', {size:sizeValue || null, color}];
-    if (/\b(telefon|iphone|galaxy|redmi|pixel|poco|xiaomi|huawei|honor|oppo|vivo|realme|oneplus|nothing|tecno|infinix|casper|reeder|general mobile|nokia|omix|samsung)\b/.test(normalized) && storage) {
+    if (/\b(telefon|iphone|galaxy|redmi|pixel|poco|xiaomi|huawei|honor|oppo|vivo|realme|oneplus|nothing|tecno|infinix|casper|reeder|general mobile|nokia|omix|samsung)\b/.test(normalized) && !/\b(kilif|kapak|ekran koruyucu|uyumlu|sarj cihazi|aksesuar|tablet|laptop|ssd|flash bellek|hafiza karti)\b/.test(normalized) && storage) {
       return ['phone', {storage:String(Number(storage[1]) * (storage[2] === 'tb' ? 1024 : 1)) + 'gb', color,
-        ram:props.has('ram') ? ram?.[1] ?? null : normalized.match(/\b(\d+)\s*gb\s*ram\b/)?.[1] ?? (smallCapacities.length === 1 ? smallCapacities[0][1] : null)}];
+        ram:ramProperty ? ram?.[1] ?? null : normalized.match(/\b(\d+)\s*gb\s*ram\b/)?.[1] ?? (smallCapacities.length === 1 ? smallCapacities[0][1] : null)}];
     }
     const format = normalized.match(/\b(\d+(?:[.,]\d+)?)\s*(mah|tb|gb|ml|lt|kg|watt|w|hz|cm|mm)\b/g);
     const packagingTitle = title.toLocaleLowerCase('tr').replace(/×/g,'x');
@@ -185,7 +239,7 @@ globalThis.Sites = (() => {
     const quotes = [];
     const base = new URL(url.origin + url.pathname);
     const variantColor = url.searchParams.get('renk');
-    for (const key of ['renk','beden','size','variant','variantId']) if (url.searchParams.has(key)) base.searchParams.set(key,url.searchParams.get(key));
+    for (const key of ['renk','beden','size','numara','v','variant','variantId']) if (url.searchParams.has(key)) base.searchParams.set(key,url.searchParams.get(key));
     function add(name, price, score, source, link, sellerId = null, sourceOfferId = null, rawPrice = price) {
       if (typeof name !== 'string' || !name.trim() || !Compare.price(price)) return;
       quotes.push({sellerName:name.trim(),price:Compare.price(price),rawPrice:String(rawPrice),currency:'TRY',sellerRating:score,
@@ -209,7 +263,7 @@ globalThis.Sites = (() => {
           if (siteOf(candidate) !== site || candidate.pathname.replace(/\/$/,'') !== base.pathname.replace(/\/$/,'')) continue;
           const color = candidate.searchParams.get('renk');
           if (color && (!variantColor || Compare.clean(color) !== Compare.clean(variantColor))) continue;
-          if (['beden','size','variant','variantId'].some(key => candidate.searchParams.has(key) &&
+          if (['beden','size','numara','v','variant','variantId'].some(key => candidate.searchParams.has(key) &&
             candidate.searchParams.get(key) !== url.searchParams.get(key))) continue;
           for (const key of ['merchantId','magaza']) if (candidate.searchParams.has(key)) {
             link ??= new URL(base);
@@ -263,7 +317,7 @@ globalThis.Sites = (() => {
                     !['merchantId','magaza'].some(key => target.searchParams.has(key))) continue;
                 const color = target.searchParams.get('renk');
                 if (color && (!variantColor || Compare.clean(color) !== Compare.clean(variantColor))) continue;
-                if (['beden','size','variant','variantId'].some(key => target.searchParams.has(key) &&
+                if (['beden','size','numara','v','variant','variantId'].some(key => target.searchParams.has(key) &&
                   target.searchParams.get(key) !== url.searchParams.get(key))) continue;
                 const safe = new URL(base);
                 for (const key of ['merchantId','magaza']) if (target.searchParams.has(key)) safe.searchParams.set(key,target.searchParams.get(key));
@@ -274,7 +328,7 @@ globalThis.Sites = (() => {
             const labels = [...names].map(entry => entry.textContent.trim()).filter(Boolean);
             const name = labels[0];
             if (conflictingProductLink || new Set(labels.map(Compare.clean)).size > 1) continue;
-            if (!name || Compare.clean(name) === Compare.clean(product.name)) continue;
+            if (!name || name.length > 80 || Compare.clean(name) === Compare.clean(product.name)) continue;
             const score = sellerScoreFromText(text(card,site.sellerScore.concat(['.merchant-rating','.seller-score','[class*="merchantRating" i]','[class*="sellerRating" i]'])),site);
             add(name,amounts[0],score,'DOM · diğer satıcılar',merchantLink);
             break;
@@ -284,6 +338,33 @@ globalThis.Sites = (() => {
       }
     }
     return quotes;
+  }
+  function trendyolSellerLinks(doc,url,category,attributes) {
+    const sellers = new Map();
+    for (const anchor of doc.querySelectorAll('a[href*="merchantId="]')) {
+      try {
+        const target = new URL(anchor.getAttribute('href'),url);
+        const id = target.searchParams.get('merchantId');
+        if (siteOf(target) !== siteOf(url) || target.pathname !== url.pathname || !/^\d+$/.test(id ?? '') ||
+            id === url.searchParams.get('merchantId')) continue;
+        const store = [...anchor.querySelectorAll('a[href]')].find(link => {
+          const address = new URL(link.getAttribute('href'),url);
+          return siteOf(address) === siteOf(url) && ((address.pathname === '/sr' && address.searchParams.get('mid') === id) ||
+            (address.pathname.startsWith('/magaza/') && address.pathname.endsWith('-m-' + id)));
+        });
+        const sellerName = store?.textContent.trim();
+        if (!sellerName) continue;
+        const size = sizeParameter(target);
+        if (category === 'shoe' && size && Compare.clean(size) !== Compare.clean(attributes.size)) continue;
+        const productUrl = new URL(target.origin + target.pathname);
+        for (const key of ['boutiqueId','merchantId','sav','v','renk','beden','size','numara','variant','variantId']) {
+          if (target.searchParams.has(key)) productUrl.searchParams.set(key,target.searchParams.get(key));
+        }
+        if (category === 'shoe' && attributes.size && !size) productUrl.searchParams.set('v',attributes.size.replace(' ','.'));
+        if (!sellers.has(id)) sellers.set(id,{productUrl:productUrl.href,sellerName,verifySize:category === 'shoe' && !size});
+      } catch { /* malformed merchant link */ }
+    }
+    return [...sellers.values()];
   }
   function trendyolMerchant(doc,url) {
     const merchantId = url.searchParams.get('merchantId');
@@ -307,13 +388,83 @@ globalThis.Sites = (() => {
     return label && !/^(magazaya git|magazayi gor|magazayi ziyaret et)$/.test(Compare.clean(label))
       ? {name:label,score:null} : null;
   }
+  const otherSellerHeading = /^(?:urunun )?diger (?:saticilar|saticilari|magazalar)(?: \d+)?$/;
+  function inOtherSellerBlock(node,site) {
+    if (site.name !== 'Hepsiburada') return false;
+    if (node.closest?.('[data-test-id*="other-seller" i],[data-testid*="other-seller" i],[class*="other-seller" i],[class*="otherSeller" i]')) return true;
+    for (let parent = node.parentElement, depth = 0; parent && depth < 7; parent = parent.parentElement,depth++) {
+      if (parent.querySelector?.('h1,' + site.cart.join(','))) return false;
+      const header = [...(parent.querySelectorAll?.('h2,h3,h4,div,span,p,strong,[role="heading"]') ?? [])]
+        .find(element => otherSellerHeading.test(Compare.clean(element.textContent)));
+      if (header && (header.compareDocumentPosition(node) & 4)) return true;
+    }
+    return false;
+  }
+  const savingsLabel = /^kazancimi gor\b/;
+  function inSavingsLabel(node) {
+    for (let parent = node, depth = 0; parent && depth < 6; parent = parent.parentElement,depth++) {
+      const label = Compare.clean(parent.textContent);
+      if (label.length <= 65 && savingsLabel.test(label)) return true;
+    }
+    return false;
+  }
   function isInvalidPriceNode(node) {
-    if (!node) return true;
-    if (node.closest?.('del,s,strike,[hidden],[aria-hidden="true"],[class*="old-price" i],[class*="oldPrice" i],[class*="original-price" i]')) return true;
+    if (!node || inSavingsLabel(node)) return true;
+    if (node.closest?.('del,s,strike,[hidden],[aria-hidden="true"],[class*="old-price" i],[class*="oldPrice" i],[class*="original-price" i],[style*="line-through" i]')) return true;
     const style = node.ownerDocument?.defaultView?.getComputedStyle?.(node);
     if (style?.visibility === 'hidden' || style?.textDecorationLine?.includes('line-through')) return true;
     const priceBox = node.closest?.('button.price,[data-testid="normal-price"],.campaign-price--variant-common-price,.price-wrapper,.finalPriceWrapper,[class*="installment" i],[class*="coupon" i],[class*="campaign" i]');
     return /\b(taksit|kupon|sepette|kazanc|pesin|aylik|plus ile|premium ile|indirim kodu)\b/.test(Compare.clean(priceBox?.textContent ?? node.textContent));
+  }
+  function inPurchaseColumn(node,cart,site) {
+    if (site.name !== 'Hepsiburada' || !node.ownerDocument?.defaultView || !cart?.getBoundingClientRect) return true;
+    const buy = cart.getBoundingClientRect();
+    const candidate = node.getBoundingClientRect();
+    return !buy.width || (candidate.width > 0 && candidate.left < buy.right && candidate.right > buy.left);
+  }
+  function hepsiburadaDiscountedPrice(doc,cart,site) {
+    const area = cart ? purchaseArea(doc,cart) : null;
+    if (!area) return null;
+    const values = new Map();
+    const priceRow = /(\d[\d.,]*\s*TL)\s*(\d[\d.,]*\s*TL)\s*kazanc[ıi]m[ıi]\s*g[öo]r\s*(\d[\d.,]*\s*TL)/gi;
+    for (const row of area.root.querySelectorAll('div,section')) {
+      const label = (row.innerText || row.textContent).trim();
+      if (label.length > 240 || !inPurchaseColumn(row,cart,site) || inOtherSellerBlock(row,site)) continue;
+      for (const [,current,previous,discount] of label.matchAll(priceRow)) {
+        const sale = Compare.price(current), old = Compare.price(previous), off = Compare.price(discount);
+        if (sale && old && off && sale !== off && Math.round((old-sale)*100) === Math.round(off*100)) values.set(sale,current);
+      }
+    }
+    if (values.size) return values.size === 1 ? values.values().next().value : null;
+    for (const savings of area.root.querySelectorAll('button,span,div')) {
+      const label = Compare.clean(savings.textContent);
+      const discountText = savings.textContent.match(/(\d[\d.,]*\s*(?:TL|₺))/i)?.[1];
+      const discount = Compare.price(discountText);
+      if (!savingsLabel.test(label) || label.length > 40 || !discount || !inPurchaseColumn(savings,cart,site)) continue;
+      for (let row = savings.parentElement, depth = 0; row && depth < 5; row = row.parentElement,depth++) {
+        const shown = new Map();
+        const salePrices = new Set();
+        for (const node of row.querySelectorAll('div,span,b,strong,ins')) {
+          const amount = node.textContent.trim();
+          const price = Compare.price(amount);
+          const crossed = node.closest('del,s,strike,[class*="old-price" i],[class*="oldPrice" i],[style*="line-through" i]') ||
+            node.ownerDocument?.defaultView?.getComputedStyle?.(node)?.textDecorationLine?.includes('line-through');
+          if (!/^\d[\d.,\s]*(?:TL|₺)?$/i.test(amount) || !price || inSavingsLabel(node) ||
+              !inPurchaseColumn(node,cart,site) || inOtherSellerBlock(node,site) ||
+              node.closest('[hidden],[aria-hidden="true"]')) continue;
+          const cents = Math.round(price * 100);
+          shown.set(cents,amount);
+          if (!crossed && /(?:TL|₺)$/i.test(amount)) salePrices.add(cents);
+        }
+        const centsOff = Math.round(discount * 100);
+        const matching = [...salePrices].filter(cents => cents !== centsOff && shown.has(cents + centsOff));
+        if (matching.length) {
+          for (const cents of matching) values.set(cents/100,shown.get(cents));
+          break;
+        }
+      }
+    }
+    return values.size === 1 ? values.values().next().value : null;
   }
   function activePurchase(doc, cart, site) {
     if (cart.closest?.('[disabled],[aria-disabled="true"]')) return null;
@@ -325,19 +476,19 @@ globalThis.Sites = (() => {
       (!node.ownerDocument?.defaultView || node.getClientRects().length) && !node.closest('del,s,strike,[hidden],[aria-hidden="true"]');
     const otherSellers = [...root.querySelectorAll('h2,h3,h4,div,span,p,strong')].find(node => !node.children.length &&
       /^(?:urunun )?diger (?:saticilar|saticilari|magazalar)$/.test(Compare.clean(node.textContent)) && inRange(node));
-    const mainArea = node => inRange(node) && (!otherSellers || (node.compareDocumentPosition(otherSellers) & 4));
-    const usable = node => mainArea(node) && !isInvalidPriceNode(node);
+    const mainArea = node => inRange(node) && (site.name === "Hepsiburada" || !otherSellers || (node.compareDocumentPosition(otherSellers) & 4));
+    const usable = node => mainArea(node) && inPurchaseColumn(node,cart,site) && !inOtherSellerBlock(node,site) && !isInvalidPriceNode(node);
     const groups = site.prices.map(selector => ({selector,nodes:[...root.querySelectorAll(selector)]}));
     const first = groups.map(group => ({...group,nodes:group.nodes.filter(node => usable(node) && Compare.price(node.textContent))}))
       .find(group => group.nodes.length);
     const ambiguous = first && new Set(first.nodes.map(node => Compare.price(node.textContent))).size > 1;
     const explicit = !ambiguous && first?.nodes[0];
-    const plain = [...root.querySelectorAll('span,div,strong,b,p,ins')].filter(node => !node.children.length && usable(node) &&
-      /^\d[\d.,\s]*(?:TL|₺)$/i.test(node.textContent.trim()) && Compare.price(node.textContent));
+    const plain = [...root.querySelectorAll('span,div,strong,b,p,ins')].filter(node =>
+      /^\d[\d.,\s]*(?:TL|₺)$/i.test(node.textContent.trim()) && Compare.price(node.textContent) && usable(node));
     const uniquePlainPrice = new Set(plain.map(node => Compare.price(node.textContent))).size === 1;
     const rawPrice = !ambiguous && (explicit || (area && uniquePlainPrice ? plain[0] : null))?.textContent.trim();
     const anchor = [...root.querySelectorAll('a[href],'+site.seller.join(','))].find(node => {
-      if (!mainArea(node)) return false;
+      if (!mainArea(node) || !inPurchaseColumn(node,cart,site) || inOtherSellerBlock(node,site)) return false;
       const context = Compare.clean(node.parentElement?.textContent);
       return node.matches(site.seller.join(',')) || /^satici\b/.test(context);
     });
@@ -397,14 +548,30 @@ globalThis.Sites = (() => {
     for (const item of Array.isArray(product.additionalProperty) ? product.additionalProperty : []) {
       add(item?.name,item?.value ?? item?.valueReference?.name,'JSON · özellik');
     }
-    for (const row of doc.querySelectorAll('[data-testid="product-attributes"] tr, [data-test-id="product-attributes"] tr, [itemprop="additionalProperty"], #productDetailsTable tr, .product-properties tr')) {
+    for (const row of doc.querySelectorAll?.('[data-testid="product-attributes"] tr, [data-test-id="product-attributes"] tr, [itemprop="additionalProperty"], #productDetailsTable tr, .product-properties tr') ?? []) {
       const cells = row.querySelectorAll?.('th,td');
       if (cells?.length === 2) add(cells[0].textContent,cells[1].textContent,'DOM · teknik özellik');
       else if (row.querySelector) add(text(row,['[itemprop="name"]']),text(row,['[itemprop="value"]']),'DOM · teknik özellik');
     }
     return {values,sources};
   }
-  function extract(doc, input, {cart, reference} = {}) {
+  function descriptionShoeCode(doc,title,brand) {
+    const family = Compare.clean(title).split(' ').filter(word => word.length >= 3 &&
+      !Compare.clean(brand).split(' ').includes(word) && !/^(ayakkabisi?|kosu|spor|erkek|kadin|unisex|beyaz|siyah|shoes?)$/.test(word));
+    if (!brand || !family.length) return null;
+    const codes = new Set();
+    for (const heading of doc.querySelectorAll('h2,h3,h4,[role="heading"]')) {
+      if (Compare.clean(heading.textContent) !== 'urun aciklamasi') continue;
+      const body = heading.nextElementSibling ?? heading.parentElement?.nextElementSibling;
+      const value = body?.textContent?.trim() ?? '';
+      const normalized = Compare.clean(value);
+      if (!value || value.length > 3000 || !normalized.split(' ').includes(Compare.clean(brand)) ||
+          !family.some(word => normalized.split(' ').includes(word))) continue;
+      for (const token of normalized.match(/\b[a-z]{2}\d{4}\b/g) ?? []) codes.add(token);
+    }
+    return codes.size === 1 ? [...codes][0] : null;
+  }
+  function extract(doc, input, {cart, reference, verifySize = false, expectedSeller} = {}) {
     const url = new URL(input), site = siteOf(url);
     if (!site || !site.product.test(url.pathname)) return null;
     const list = products(doc);
@@ -412,8 +579,8 @@ globalThis.Sites = (() => {
     function belongsToPage(value) {
       try {
         const address = new URL(value,url);
-        return siteOf(address) === site && address.pathname.replace(/\/$/,'') === url.pathname.replace(/\/$/,'') &&
-          !['merchantId','magaza','renk','beden','size','variant','variantId'].some(key =>
+        return sameProductPage(address,url) &&
+          !['merchantId','magaza','renk','beden','size','numara','v','variant','variantId'].some(key =>
             address.searchParams.has(key) && address.searchParams.get(key) !== url.searchParams.get(key));
       } catch { return false; }
     }
@@ -458,7 +625,7 @@ globalThis.Sites = (() => {
       } catch { /* malformed variant URL */ }
     }
     const sourceUrl = new URL(targetUrl.origin + targetUrl.pathname);
-    for (const key of ['merchantId','magaza','renk','beden','size','variant','variantId']) if (targetUrl.searchParams.has(key)) sourceUrl.searchParams.set(key, targetUrl.searchParams.get(key));
+    for (const key of ['merchantId','magaza','renk','beden','size','numara','v','variant','variantId']) if (targetUrl.searchParams.has(key)) sourceUrl.searchParams.set(key, targetUrl.searchParams.get(key));
     const record = {sourceSite:site.name, productUrl:sourceUrl.href,
       collectedAt:new Date().toISOString(), fieldSource};
     function set(key, structured, visible = null, visibleSource = 'DOM') {
@@ -466,16 +633,25 @@ globalThis.Sites = (() => {
       if (record[key] != null) fieldSource[key] = structured != null ? 'JSON-LD' : visibleSource;
     }
     set('title', heading === title ? null : p.name, title);
-    set('brand', typeof p.brand === 'string' ? p.brand : p.brand?.name, text(doc, ['[itemprop="brand"]']));
+    const brandSlug = site.name === 'Trendyol' ? Compare.clean(url.pathname.split('/')[1]) : '';
+    const brandFromPath = brandSlug && Compare.clean(title).startsWith(brandSlug + ' ') ? brandSlug : null;
+    set('brand', typeof p.brand === 'string' ? p.brand : p.brand?.name,
+      text(doc, ['[itemprop="brand"]','h1 a[href]','meta[property="product:brand"]']) ?? brandFromPath);
     if (reference?.brand && (!record.brand || Compare.clean(record.brand) !== Compare.clean(reference.brand)) &&
         new RegExp('(?:^|\\s)' + Compare.clean(reference.brand) + '(?:\\s|$)').test(Compare.clean(title))) {
       record.brand = reference.brand;
       fieldSource.brand = 'Ürün başlığı';
     }
-    const mpn = p.mpn ?? text(doc, ['[itemprop="mpn"]']);
+    const specs = technicalAttributes(purchaseDoc,p,{}).values;
+    const mpn = p.mpn ?? text(doc, ['[itemprop="mpn"]']) ?? specs['uretici model kodu'] ?? specs['uretici parca numarasi'];
     const titleCode = title.match(/\b([A-Z]{1,4}\d{3,6}(?:-\d{2,4})?)\b/)?.[1] ?? null;
+    const shoeTitle = shoeName.test(Compare.clean(title));
+    const secondaryShoeCode = shoeTitle ? [p.name,text(doc,['meta[property="og:title"]']),url.pathname.replace(/-(?:p-|pm-)?[a-z\d]+\/?$/i,'').replace(/-/g,' ')]
+      .map(value => Compare.shoeCode({category:'shoe',title:value})).find(Boolean) ??
+      (/\badidas\b/.test(Compare.clean(record.brand ?? title)) ? String(p.description ?? '').match(/^\s*([A-Z]{2}\d{4})\s*\//i)?.[1] : null) ??
+      descriptionShoeCode(doc,title,record.brand) : null;
     set('model', p.mpn ?? p.model?.name ?? (typeof p.model === 'string' ? p.model : null),
-      mpn ?? titleCode, mpn ? 'DOM' : 'Ürün başlığı');
+      mpn ?? titleCode ?? secondaryShoeCode ?? specs['model kodu'], mpn ? 'DOM' : 'Ürün sayfası');
     set('mpn', p.mpn, mpn);
     set('gtin', Compare.gtin(p.gtin ?? p.gtin13 ?? p.gtin14 ?? p.gtin12 ?? p.gtin8), Compare.gtin(text(doc, ['[itemprop^="gtin"]'])));
     set('sku', p.sku, text(doc, ['[itemprop="sku"]']));
@@ -493,14 +669,34 @@ globalThis.Sites = (() => {
       const fallback = !allNodes.length ? purchaseDoc.querySelector?.(selector) : null;
       const candidates = (allNodes.length ? allNodes : fallback ? [fallback] : [])
         .map(node => ({node,value:(node.getAttribute?.('content') ?? node.textContent)?.trim()}))
-        .filter(entry => !isInvalidPriceNode(entry.node) && Compare.price(entry.value));
+        .filter(entry => Compare.price(entry.value) && inPurchaseColumn(entry.node,purchaseCart,site) &&
+          !inOtherSellerBlock(entry.node,site) && !isInvalidPriceNode(entry.node));
       const distinct = new Set(candidates.map(entry => Compare.price(entry.value)));
       return distinct.size === 1 ? {selector,value:candidates[0].value} : null;
     };
     const activePrice = priceCandidates.map(readPriceSelector).find(Boolean);
     const embeddedPurchase = site.name === 'Hepsiburada' && !selected ? hepsiburadaState(doc,url,list) : null;
-    const visiblePurchase = purchaseCart ? activePurchase(doc,purchaseCart,site) : null;
-    const openPurchase = visiblePurchase?.price ? visiblePurchase : (visiblePurchase?.ambiguous ? null : embeddedPurchase);
+    const merchant = site.name === 'Trendyol' && !selected ? trendyolMerchant(doc,url) : null;
+    const requestedSeller = expectedSeller ?? (site.name === 'Hepsiburada' ? url.searchParams.get('magaza') : null);
+    const matchingStoreLink = requestedSeller && site.name === 'Hepsiburada' &&
+      [...purchaseDoc.querySelectorAll('a[href*="/magaza/"]')].find(anchor => {
+        const sellerPath = anchor.getAttribute('href')?.match(/\/magaza\/([^/?#]+)\/?(?:[?#]|$)/i)?.[1];
+        return sellerPath && Compare.clean(sellerPath) === Compare.clean(requestedSeller) &&
+          Compare.clean(anchor.textContent) === Compare.clean(requestedSeller);
+      });
+    const listedSeller = text(purchaseDoc,site.seller) ?? matchingStoreLink?.textContent?.trim();
+    const priceCart = purchaseCart ?? (requestedSeller ? purchaseDoc.querySelector(site.cart.join(',')) : null);
+    const visiblePurchase = priceCart ? activePurchase(doc,priceCart,site) : null;
+    const observedSeller = visiblePurchase?.sellerName ?? embeddedPurchase?.sellerName ?? merchant?.name ?? listedSeller;
+    const sellerAgrees = requestedSeller && observedSeller && Compare.clean(requestedSeller) === Compare.clean(observedSeller);
+    const confirmedDiscount = site.name === 'Hepsiburada' && sellerAgrees ? hepsiburadaDiscountedPrice(doc,priceCart,site) : null;
+    const selectedAmount = confirmedDiscount ?? (site.name === 'Hepsiburada' && sellerAgrees ? selectedPrice : null);
+    const currentAmount = selectedAmount ?? activePrice?.value;
+    const activeSale = sellerAgrees && currentAmount && (selectedAmount || (!visiblePurchase?.ambiguous && !visiblePurchase?.price))
+      ? {rawPrice:currentAmount,sellerName:observedSeller,
+        sellerRating:embeddedPurchase?.sellerRating ?? sellerScoreFromText(text(purchaseDoc,site.sellerScore),site)} : null;
+    const openPurchase = activeSale && selectedAmount ? activeSale : visiblePurchase?.price ? {...visiblePurchase,sellerName:visiblePurchase.sellerName ?? (sellerAgrees ? observedSeller : null)}
+      : visiblePurchase?.ambiguous ? null : activeSale ?? embeddedPurchase;
     const liveTrendyol = Boolean(cart && site.name === 'Trendyol');
     if (liveTrendyol) record.liveTrendyol = true;
     const domPrice = openPurchase?.rawPrice ?? (purchaseCart ? null : activePrice?.value ?? selectedPrice);
@@ -522,9 +718,10 @@ globalThis.Sites = (() => {
     const sameCurrency = domCurrency === offerCurrency;
     const useDom = domValue && (Boolean(openPurchase) || !structuredPrice || (domValue === structuredPrice && sameCurrency));
     const useMeta = !purchaseCart && !domValue && !structuredPrice && sourceOffers.length <= 1 && explicitCurrency && Compare.price(metaPrice);
-    set('price', !invalidAvailability && useStructured ? structuredPrice : null, !invalidAvailability && (useDom ? domValue : useMeta || null) || null, visiblePurchase ? (cart ? 'DOM · açık sayfa ana fiyatı' : 'DOM · satın alma alanı') : embeddedPurchase ? 'Hepsiburada · sayfa verisi + JSON-LD' : 'DOM');
+    set('price', !invalidAvailability && useStructured ? structuredPrice : null, !invalidAvailability && (useDom ? domValue : useMeta || null) || null, visiblePurchase?.price || activeSale ? (cart ? 'DOM · açık sayfa ana fiyatı' : 'DOM · satın alma alanı') : embeddedPurchase ? 'Hepsiburada · sayfa verisi + JSON-LD' : 'DOM');
     set('rawPrice', !invalidAvailability && useStructured ? String(offer.price) : null, !invalidAvailability ? (useDom ? domPrice : useMeta ? metaPrice : null) : null);
-    record.priceSelector = visiblePurchase?.selector ?? (!openPurchase && useDom ? activePrice?.selector ?? null : null);
+    record.priceSelector = activeSale && selectedAmount ? (confirmedDiscount ? 'Hepsiburada · indirimli ana fiyat' : 'img[alt^="Seçili Renk "]') :
+      visiblePurchase?.selector ?? ((activeSale || (!openPurchase && useDom)) ? activePrice?.selector ?? null : null);
     set('currency', !invalidAvailability && useStructured ? offerCurrency : null, !invalidAvailability ? (useDom ? domCurrency : useMeta ? explicitCurrency : null) : null);
     record.priceIssue = record.currency === 'TRY' && record.price ? null : invalidAvailability ? 'Stokta görünmüyor'
       : structuredPrice && domValue && domValue !== structuredPrice ? 'Sayfadaki fiyat kaynakları uyuşmuyor'
@@ -537,9 +734,8 @@ globalThis.Sites = (() => {
     set('reviewCount', count(scores.ratingCount ?? scores.reviewCount), count(visibleCount?.replace(/\s+değerlendirme$/i,'')) ?? count(summary?.count));
     if (!record.productRating && summary?.score) set('productRating', null, rating(summary.score,5));
     const structuredSeller = offer?.seller?.name ?? (typeof offer?.seller === 'string' ? offer.seller : null);
-    const merchant = site.name === 'Trendyol' && !selected ? trendyolMerchant(doc,url) : null;
     const scopedSeller = openPurchase?.sellerName ?? merchant?.name;
-    const visibleSeller = scopedSeller ?? (purchaseCart ? null : text(purchaseDoc,site.seller));
+    const visibleSeller = scopedSeller ?? (purchaseCart ? null : listedSeller);
     const priceAgrees = Boolean(record.price && structuredPrice === record.price && offerCurrency === record.currency);
     const sourcesDisagree = Boolean(structuredPrice && domValue && (domValue !== structuredPrice || !sameCurrency));
     if (sourcesDisagree) record.priceComparison = {structuredPrice,domPrice:domValue,
@@ -552,12 +748,15 @@ globalThis.Sites = (() => {
       record.priceIssue = 'Fiyat farkı satıcıya bağlanamadı';
       for (const key of ['price','rawPrice','currency']) { record[key] = null; delete fieldSource[key]; }
     }
-    const boundSeller = scopedSeller ?? (!record.price || priceAgrees || !structuredPrice ? visibleSeller : null);
+    const n11Seller = site.name === 'n11' && url.searchParams.get('magaza');
+    const namedN11Seller = n11Seller && text(doc,site.seller);
+    const verifiedN11Seller = namedN11Seller && Compare.clean(namedN11Seller).replace(/ /g,'') === Compare.clean(n11Seller).replace(/ /g,'') ? namedN11Seller : null;
+    const boundSeller = scopedSeller ?? verifiedN11Seller ?? (!record.price || priceAgrees || !structuredPrice ? visibleSeller : null);
     set('sellerName', boundSeller || (record.price && !priceAgrees) ? null : structuredSeller,boundSeller);
     record.offerSellerVerified = !record.sellerName ? true : Boolean(record.price &&
       (openPurchase?.sellerName || (visiblePurchase?.price && merchant?.name &&
         Compare.clean(merchant.name) === Compare.clean(record.sellerName)) ||
-        (useStructured && !visibleSeller) || (priceAgrees && (!visibleSeller || !structuredSeller || Compare.clean(visibleSeller) === Compare.clean(structuredSeller)))));
+        (useStructured && (!visibleSeller || verifiedN11Seller)) || (priceAgrees && (!visibleSeller || !structuredSeller || Compare.clean(visibleSeller) === Compare.clean(structuredSeller)))));
     if (cart && visiblePurchase?.ambiguous) record.priceIssue = 'Satın alma alanında birden fazla geçerli fiyat var';
     const seller = offer?.seller?.aggregateRating;
     const shownScore = sellerScoreFromText(text(purchaseDoc,site.sellerScore),site);
@@ -580,7 +779,23 @@ globalThis.Sites = (() => {
     };
     set('imageUrl', resolvedImage(structuredImage), imageSources.map(resolvedImage).find(Boolean));
     const pathName = url.pathname.replace(/-/g,' ');
-    const [category, attributes] = variants(title,p,purchaseDoc,targetUrl,purchaseCart);
+    const variantCart = purchaseCart ?? (reference?.category === 'shoe' ?
+      purchaseDoc.querySelector(site.cart.join(',') + ',[data-testid="add-to-cart"],button[id*="add-to-cart" i]') ??
+      [...purchaseDoc.querySelectorAll('button,[role="button"]')].find(node =>
+        !node.closest('[disabled],[aria-disabled="true"],[hidden]') &&
+        /^(sepete ekle|sepete at)(?: son \d+ urun)?(?: sepete eklendi)?$/.test(Compare.clean(node.textContent))) : null);
+    const variantUrl = new URL(targetUrl);
+    // An advertised size link alone is not evidence that its response selected that size.
+    if (reference?.category === 'shoe') {
+      for (const key of ['numara','beden','size']) variantUrl.searchParams.delete(key);
+      if (verifySize) variantUrl.searchParams.delete('v');
+    }
+    const [category, attributes] = variants(title,p,purchaseDoc,variantUrl,variantCart);
+    if (category === 'shoe' && attributes.size && sizeParameter(targetUrl) &&
+        Compare.clean(sizeParameter(targetUrl)) !== Compare.clean(attributes.size)) {
+      for (const key of ['numara','beden','size','v']) sourceUrl.searchParams.delete(key);
+      record.productUrl = sourceUrl.href;
+    }
     if (category === 'phone' && !attributes.color && Compare.iphoneFamily(title) &&
         Compare.iphoneFamily(title) === Compare.iphoneFamily(pathName)) {
       for (const alternate of [text(doc,['meta[property="og:title"]','title']),pathName]) {
@@ -602,6 +817,7 @@ globalThis.Sites = (() => {
     fieldSource.dynamicAttributes = details.sources;
     if (record.barcode) fieldSource.barcode = fieldSource.gtin;
     if (record.ratingScale) fieldSource.ratingScale = fieldSource.productRating;
+    if (site.name === 'Trendyol') record.sellerLinks = trendyolSellerLinks(doc,targetUrl,category,attributes);
     record.sellerQuotes = quotes.filter(quote => {
       if (!quote.fieldSource.price.startsWith('JSON-LD')) return true;
       const explicitAlternatives = (Array.isArray(p.offers) && p.offers.length > 1) ||
@@ -624,7 +840,7 @@ globalThis.Sites = (() => {
     }
     return null;
   }
-  function links(doc, site, reference) {
+  function links(doc, site, reference, {searchResults = false} = {}) {
     const unique = new Set();
     function addLink(href) {
       if (typeof href !== 'string') return;
@@ -632,28 +848,46 @@ globalThis.Sites = (() => {
         const u = new URL(href, 'https://' + site.domain);
         if (siteOf(u) !== site || !site.product.test(u.pathname)) return;
         const safe = new URL('https://' + site.domain + u.pathname);
-        for (const key of ['merchantId','magaza','renk','beden','size','variant','variantId']) if (u.searchParams.has(key)) safe.searchParams.set(key, u.searchParams.get(key));
+        for (const key of ['merchantId','magaza','renk','beden','size','numara','v','variant','variantId']) if (u.searchParams.has(key)) safe.searchParams.set(key, u.searchParams.get(key));
         unique.add(safe.href);
       } catch { /* invalid link */ }
     }
-    for (const anchor of doc.querySelectorAll('a[href]')) addLink(anchor.getAttribute('href'));
+    const recommendation = /\b(onerilen|benzer urunler|son baktiklarim|recommendations?|recently viewed|related products)\b/;
+    const secondaryRegion = '[data-testid*="recommend" i],[data-test-id*="recommend" i],'+
+      '[class*="recommendation" i],[class*="recently-viewed" i],[class*="related-products" i],'+
+      '[aria-label*="Benzer Ürünler" i],[aria-label*="Önerilen" i],footer';
+    const addAnchors = scope => {
+      for (const anchor of scope.querySelectorAll('a[href]')) {
+        if (!searchResults || !anchor.closest?.(secondaryRegion)) addLink(anchor.getAttribute('href'));
+      }
+    };
+    if (searchResults && site.searchGrid) {
+      for (const grid of doc.querySelectorAll(site.searchGrid)) addAnchors(grid);
+    }
+    const hasGridResults = unique.size > 0;
+    if (!searchResults) addAnchors(doc);
     for (const script of doc.querySelectorAll('script[type="application/ld+json"]')) {
+      if (searchResults && (hasGridResults || script.closest?.(secondaryRegion))) continue;
       let data;
       try { data = JSON.parse(script.textContent); } catch { continue; }
       for (const node of [data].flat().flatMap(item => [item,...(Array.isArray(item?.['@graph']) ? item['@graph'] : [])])) {
-        if (![node?.['@type']].flat().includes('ItemList') || !Array.isArray(node.itemListElement)) continue;
+        if (![node?.['@type']].flat().includes('ItemList') || !Array.isArray(node.itemListElement) ||
+            (searchResults && recommendation.test(Compare.clean(node.name)))) continue;
         for (const entry of node.itemListElement) {
           addLink(entry?.url ?? (typeof entry?.item === 'string' ? entry.item : entry?.item?.url));
         }
       }
     }
+    if (searchResults && !unique.size) addAnchors(doc);
     if (!reference) return [...unique];
+    const model = Compare.shoeCode(reference);
     const {storage,color,amount,pack} = reference.variantAttributes ?? {};
     const expected = Compare.iphoneFamily(reference.title);
     const score = input => {
       const address = new URL(input);
       const slug = address.pathname.replace(/-(?:p|pm)-[a-z\d]+$/i,'').replace(/-\d+$/,'').replace(/-/g,' ');
       const name = Compare.clean(slug + ' ' + (address.searchParams.get('renk') ?? ''));
+      if (model && name.split(' ').includes(model)) return 10 + Compare.similarity(reference.title,name);
       if (reference.category === 'care') {
         const compact = name.replace(/\s/g,'');
         const count = name.match(/\b(\d+)\s*x\s*(?=\d)|\b(?:ml|lt|gr|kg)\s*x\s*(\d+)\b|\b(\d+)\s*(?:li|lu|adet|paket)\b/);
@@ -667,7 +901,36 @@ globalThis.Sites = (() => {
       return Compare.similarity(reference.title,name) + (expected && family === expected ? 3 : 0) +
         (storage && compact.includes(storage) ? 2 : 0) + (color && (name.includes(color) || (color === 'buzul' && name.includes('glacier'))) ? 2 : 0);
     };
-    return [...unique].map(url => ({url,score:score(url)})).sort((a,b) => b.score - a.score).map(item => item.url);
+    const relevant = [...unique].filter(input => {
+      if (!searchResults) return true;
+      const address = new URL(input);
+      const slug = address.pathname.replace(/-(?:p|pm)-[a-z\d]+\/?$/i,'').replace(/-\d+\/?$/,'').replace(/-/g,' ');
+      const name = Compare.clean(slug);
+      const candidateColor = address.searchParams.get('renk');
+      if (reference.category === 'shoe') {
+        if (/\b(telefon|galaxy|iphone|tablet|canta|pantolon)\b/.test(name) && !shoeName.test(name)) return false;
+        const candidateModel = Compare.shoeCode({category:'shoe',title:slug});
+        if (model && candidateModel && candidateModel !== model) return false;
+      }
+      if (reference.category === 'phone') {
+        if (/\b(kilif|ekran koruyucu|tablet|powerbank|sarj cihazi)\b/.test(name)) return false;
+        const family = Compare.iphoneFamily(name);
+        if (expected && family && family !== expected) return false;
+        const sizes = [...name.replace(/\b\d+\s*gb\s*ram\b/g,' ').matchAll(/\b(\d+)\s*(gb|tb)\b/g)].map(([,amount,unit]) => Number(amount)*(unit === 'tb' ? 1024 : 1)).filter(value => value >= 32);
+        if (storage && sizes.length === 1 && /^\d+gb$/i.test(storage) && sizes[0] !== Number.parseInt(storage,10)) return false;
+        if (color && candidateColor && Compare.colorName(color) !== Compare.colorName(candidateColor)) return false;
+      }
+      if (reference.category === 'care') {
+        const count = name.match(/\b(\d+)\s*x\s*(?=\d)|\b(?:ml|gr|kg)\s*x\s*(\d+)\b|\b(\d+)\s*(?:adet|paket)\b/);
+        const statedPack = count?.[1] ?? count?.[2] ?? count?.[3];
+        if (pack && statedPack && Number(pack) !== Number(statedPack)) return false;
+        const volumes = [...name.matchAll(/\b(\d+)\s*ml\b/g)];
+        if (amount && /^\d+ml$/.test(amount) && volumes.length === 1 && !/\b\d+ \d+\s*ml\b/.test(name) &&
+            Number(volumes[0][1]) !== Number.parseInt(amount,10)) return false;
+      }
+      return true;
+    });
+    return relevant.map(url => ({url,score:score(url)})).sort((a,b) => b.score - a.score).map(item => item.url);
   }
-  return {all, siteOf, extract, links, nextPage, reviewPage, reviewStats};
+  return {all, siteOf, extract, links, nextPage, reviewPage, reviewStats, sizeParameter, sameProductPage};
 })();

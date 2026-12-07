@@ -79,8 +79,8 @@ test('Mağaza HTML içindeki olay kodları ve aktif görsel istekleri ayrıştı
 
 test('Pazaryeri aramaları engellendiğinde açık eşleşen sekme fiyatı listelenir', async () => {
   const key = 'comparison-aabb';
-  const reference = {title:'Atlas Saten Abiye Lacivert',brand:'Atlas',model:'A38',category:'clothing',price:1700,currency:'TRY',
-    sourceSite:'Trendyol',productUrl:'https://www.trendyol.com/atlas/abiye-p-123',
+  const reference = {title:'Atlas M1 Ayakkabı Lacivert',brand:'Atlas',model:'A38',category:'shoe',price:1700,currency:'TRY',
+    sourceSite:'Trendyol',productUrl:'https://www.trendyol.com/atlas/ayakkabi-p-123',
     variantAttributes:{size:'38',color:'lacivert'}};
   const matching = {...reference,price:1400,sourceSite:'n11',productUrl:'https://www.n11.com/urun/atlas-123'};
   const wrongSize = {...matching,price:800,productUrl:'https://www.n11.com/urun/atlas-124',variantAttributes:{size:'40',color:'lacivert'}};
@@ -94,10 +94,10 @@ test('Pazaryeri aramaları engellendiğinde açık eşleşen sekme fiyatı liste
   await new Promise(resolve => setImmediate(resolve));
   const prices = nodes['#offers'].children.map(row => row.children[1].children.find(node => node.tagName === 'strong').textContent.replace(/\D/g,''));
   assert.deepEqual(prices,['140000','170000']);
-  assert.match(nodes['#notice'].textContent,/Hepsiburada: erişim reddedildi/);
+  assert.match(nodes['#notice'].textContent,/Hepsiburada · 0 aday okundu · erişim reddedildi/);
 });
 
-for (const kind of ['phone','nearby','care','general','clothing']) test(kind === 'clothing' ? 'Abiye için üç pazaryeri sorgulanır ve en ucuz beş teklif listelenir' : kind === 'general' ? 'Genel kategoride üç pazaryeri taranır ve teklifler sıralanır' : kind === 'care' ? 'Şampuanda üç pazaryerinin teklifleri tek listede sıralanır' : kind === 'nearby' ? 'Ucuz farklı renk sonuç listesine girmez' : 'Panel en düşük beş kesin teklifi gösterir', async () => {
+for (const kind of ['phone','nearby','care','general','clothing']) test(kind === 'clothing' ? 'Abiye varyantı üç pazaryerinde karşılaştırılır' : kind === 'general' ? 'Genel kategori üç pazaryerinde karşılaştırılır' : kind === 'care' ? 'Şampuanda üç pazaryerinin teklifleri tek listede sıralanır' : kind === 'nearby' ? 'Ucuz farklı renk sonuç listesine girmez' : 'Panel en düşük beş kesin teklifi gösterir', async () => {
   const nearby = kind === 'nearby', care = kind === 'care', general = kind === 'general', clothing = kind === 'clothing';
   const allMarkets = care || general || clothing;
   const sources = {
@@ -107,7 +107,7 @@ for (const kind of ['phone','nearby','care','general','clothing']) test(kind ===
   };
   const payload = {'@type':'Product',size:clothing ? '38' : undefined,name:clothing ? 'Atlas M1 Saten Abiye Lacivert' : care ? 'Atlas Klasik Bakım Şampuan 400 ml 1 adet' : general ? 'Atlas M1 Su Isıtıcısı 2200 W Siyah' : 'Atlas Telefon M1 128 GB Siyah',brand:'Atlas',mpn:'M1',image:'https://images.example.invalid/atlas.png',
     aggregateRating:{ratingValue:4.7,ratingCount:21},offers:{'@type':'Offer',price:1100,priceCurrency:'TRY'}};
-  const reference = {title:payload.name,brand:'Atlas',model:'M1',mpn:'M1',category:clothing ? 'clothing' : care ? 'care' : general ? 'general' : 'phone',price:1200,currency:'TRY',
+  const reference = {title:payload.name,brand:'Atlas',model:'M1',mpn:'M1',barcode:'4006381333931',category:clothing ? 'clothing' : care ? 'care' : general ? 'general' : 'phone',price:1200,currency:'TRY',
     sellerQuotes:[{sellerName:'Satıcı A',price:1050,currency:'TRY',productUrl:'https://www.hepsiburada.com/atlas-m1-p-HB987'},
       {sellerName:'Satıcı B',price:1080,currency:'TRY',productUrl:'https://www.hepsiburada.com/atlas-m1-p-HB987'}].slice(nearby ? 1 : 0),
     productUrl:'https://www.hepsiburada.com/atlas-m1-p-HB987',sourceSite:'Hepsiburada',
@@ -147,7 +147,14 @@ for (const kind of ['phone','nearby','care','general','clothing']) test(kind ===
     const requests = fetches.map(input => new URL(input)).filter(url => url.hostname === hostname);
     assert.ok(requests.some(url => url.searchParams.get('q') === reference.mpn));
     assert.ok(requests.some(url => url.searchParams.get('q') === reference.title));
-    assert.ok(requests.some(url => url.pathname === sources[hostname]));
+    const firstDetail = requests.findIndex(url => url.pathname === sources[hostname]);
+    const titleSearch = requests.findIndex(url => url.searchParams.get('q') === reference.title);
+    const modelSearch = requests.findIndex(url => url.searchParams.get('q') === reference.mpn);
+    const featureSearch = requests.findIndex(url => (care ? /400 ml 1 adet$/i : /128 gb siyah$/i).test(url.searchParams.get('q') ?? '') && url.searchParams.get('q') !== reference.title);
+    assert.equal(requests[0].searchParams.get('q'),reference.barcode);
+    assert.ok(firstDetail > 0 && firstDetail < titleSearch);
+    if (!general && !clothing) assert.ok(modelSearch > 0 && featureSearch > modelSearch && featureSearch < titleSearch);
+    assert.equal(requests.filter(url => url.pathname === sources[hostname]).length,1);
   }
   assert.equal(nodes['#sources'],undefined);
   assert.equal(nodes['#market-reviews'],undefined);
@@ -163,13 +170,139 @@ for (const kind of ['phone','nearby','care','general','clothing']) test(kind ===
     assert.ok(labels.some(text => text.startsWith(label)));
   }
   assert.equal(nodes['#notice'].textContent,nearby ? 'Aynı varyant için 4 fiyat doğrulandı.' : '');
-  if (clothing) {
+  if (care) {
     assert.equal(nodes['#recommendation'].hidden,false);
     await nodes['#recommend'].onclick();
     assert.equal(sent.length,5);
+    assert.ok(sent.every(offer => Object.hasOwn(offer,'productRating') && Object.hasOwn(offer,'sellerRating') && Object.hasOwn(offer,'reviewCount')));
     assert.match(nodes['#recommendation-message'].textContent,/Yapay zekâ önerisi/);
     tampered = true;
     await nodes['#recommend'].onclick();
     assert.match(nodes['#recommendation-message'].textContent,/doğrulanamadı/);
   }
+});
+
+test('Ayakkabı paneli doğrulanan farklı mağaza ve satıcıları listeler', async () => {
+  const key = 'comparison-aabb';
+  const trend = 'https://www.trendyol.com/adidas/duramo-rc-id2702-p-766897406';
+  const hb = 'https://www.hepsiburada.com/adidas-duramo-rc-id2702-p-HBCV000001';
+  const first = trend + '?merchantId=100&v=42';
+  const alternate = trend + '?merchantId=200&v=42';
+  const otherSize = trend + '?merchantId=300&v=44';
+  const reference = {category:'shoe',title:'Adidas Duramo RC ID2702 Çok Renkli Ayakkabı',brand:'Adidas',model:'ID2702',
+    variantAttributes:{size:'42',color:'cok renkli'},currency:'TRY',price:2300,sourceSite:'n11',
+    productUrl:'https://www.n11.com/urun/adidas-duramo-rc-id2702-44597576?numara=42'};
+  const requests = [];
+  const nodes = view({location:{search:'?id='+key},setTimeout:callback => callback(),
+    chrome:{storage:{local:{get:async () => ({[key]:reference}),remove:async () => {}}}},
+    fetch:async input => {requests.push(input); return {ok:true,text:async () => input};},
+    parseHtml(input) {
+      const url = new URL(input);
+      const market = url.hostname === 'www.trendyol.com' ? first : url.hostname === 'www.hepsiburada.com' ? hb : null;
+      const links = url.searchParams.has('q') ? (market ? [market] : []) : input === first ? [alternate,otherSize] : [];
+      const price = input === alternate ? 1900 : input === first ? 2100 : 2000;
+      const product = {'@type':'Product',name:'Adidas Duramo RC ID2702 Beyaz Ayakkabı',brand:'Adidas',
+        size:url.hostname === 'www.hepsiburada.com' ? '42' : undefined,offers:{'@type':'Offer',price,priceCurrency:'TRY'}};
+      return {querySelector:() => null,querySelectorAll:selector => selector === 'a[href]' ?
+        links.map(link => ({getAttribute:() => link})) : selector.startsWith('script') && !url.searchParams.has('q') ?
+        [{textContent:JSON.stringify(product)}] : []};
+    }});
+  await new Promise(resolve => setImmediate(resolve));
+  const markets = nodes['#offers'].children.map(row => row.dataset.site);
+  assert.deepEqual(markets,['Trendyol','Hepsiburada','Trendyol','n11']);
+  const shoeQueries = requests.map(input => new URL(input).searchParams.get('q')).filter(Boolean);
+  assert.ok(shoeQueries.some(term => /id2702 42 cok renkli/i.test(term)));
+  assert.ok(requests.includes(alternate));
+  assert.ok(!requests.includes(otherSize));
+});
+
+for (const [category,title,variantAttributes] of [
+  ['shoe','Adidas Duramo RC ID2702 Beyaz Ayakkabı',{size:'42',color:'beyaz'}],
+  ['phone','Atlas M1 Telefon 128 GB Siyah',{storage:'128gb',color:'siyah'}],
+  ['care','Atlas Bakım Şampuanı 400 ml',{amount:'400ml',pack:'1',type:'sampuan'}]
+]) test(category + ' için diğer satıcının liste fiyatı güncel satış fiyatıyla değiştirilir', async () => {
+  const key = 'comparison-aabb';
+  const brand = category === 'shoe' ? 'Adidas' : 'Atlas';
+  const model = category === 'shoe' ? 'ID2702' : 'M1';
+  const main = 'https://www.hepsiburada.com/urun-p-HBCV0000516IP2';
+  const reference = {category,title,brand,model,price:2600,currency:'TRY',variantAttributes,sourceSite:'n11',
+    productUrl:'https://www.n11.com/urun/ornek-123'};
+  const requests = [];
+  const nodes = view({location:{search:'?id='+key},setTimeout:callback => callback(),
+    chrome:{storage:{local:{get:async () => ({[key]:reference}),remove:async () => {}}}},
+    fetch:async input => {requests.push(input); return {ok:true,text:async () => input};},
+    parseHtml(input) {
+      const url = new URL(input);
+      const merchant = url.searchParams.get('magaza');
+      const product = {'@type':'Product',name:title,brand,mpn:model,sku:'HBCV0000516IP2',size:variantAttributes.size,
+        offers:{'@type':'Offer',price:merchant ? 2400 : 2500,priceCurrency:'TRY'}};
+      const listing = (name,slug,price) => ({listingId:slug,merchantName:name,merchantInfo:{urlPostfix:slug},
+        isSalable:true,prices:[{currency:0,value:price,formattedPrice:price.toLocaleString('tr-TR')}]});
+      const state = {productState:{product:{sku:product.sku,isInStock:true,merchant:{name:'Ana mağaza'},
+        prices:[{currency:0,value:2500,formattedPrice:'2.500'}],listings:[listing('sportive','sportive',2400),listing('başka','baska',2399)]}}};
+      const node = value => ({textContent:value,getAttribute:() => null});
+      return {querySelector:selector => {
+        if (selector === 'script[id="reduxStore"]' && input === main) return node(JSON.stringify(state));
+        if (selector === '[data-test-id="merchant-name"]' && merchant) return node(merchant === 'sportive' ? 'sportive' : 'Yanlış satıcı');
+        if (selector === '[data-test-id="price-current-price"]' && merchant) return node('2.249 TL');
+        return null;
+      },querySelectorAll:selector => {
+        if (selector === 'a[href]' && url.searchParams.has('q') && url.hostname === 'www.hepsiburada.com') return [{getAttribute:() => main}];
+        if (selector.startsWith('script') && url.pathname === '/urun-p-HBCV0000516IP2') return [node(JSON.stringify(product))];
+        return [];
+      }};
+    }});
+  await new Promise(resolve => setImmediate(resolve));
+  const prices = nodes['#offers'].children.map(row => row.children[1].children.find(part => part.tagName === 'strong').textContent.replace(/\D/g,''));
+  assert.ok(requests.includes(main+'?magaza=sportive'));
+  assert.deepEqual(prices,['224900','250000','260000']);
+});
+
+test('Dördüncü sayfadaki on üçüncü aday daha ucuzsa ilk beşe girer', async () => {
+  const key = 'comparison-aabb';
+  const title = 'Atlas Isıtıcı 2200 W Siyah';
+  const variantAttributes = {color:'siyah',specifications:'2200w'};
+  const reference = {category:'general',title,brand:'Atlas',mpn:'AT100',model:'AT100',variantAttributes,price:2000,currency:'TRY',
+    sourceSite:'n11',productUrl:'https://www.n11.com/urun/atlas-900'};
+  const requests = [];
+  const nodes = view({location:{search:'?id='+key},setTimeout:callback => callback(),
+    chrome:{storage:{local:{get:async () => ({[key]:reference}),remove:async () => {}}}},
+    fetch:async input => {requests.push(input); return {ok:true,text:async () => input};},
+    parseHtml(input) {
+      const url = new URL(input);
+      const page = Number(url.searchParams.get('pi') || 1);
+      const links = [];
+      const market = url.hostname === 'www.trendyol.com';
+      if (market && url.searchParams.get('q') === 'AT100') {
+        for (let i = (page-1)*4+1; i <= Math.min(page*4,13); i++) links.push('/atlas/isitici-p-'+i);
+        if (page < 4) {url.searchParams.set('pi',page+1);links.push(url.href);}
+      }
+      const id = Number(url.pathname.match(/-p-(\d+)$/)?.[1]);
+      const item = {'@type':'Product',name:title,brand:'Atlas',mpn:'AT100',offers:{'@type':'Offer',price:id === 13 ? 950 : 1500+id,priceCurrency:'TRY'}};
+      return {querySelector:() => null,querySelectorAll:selector => selector.startsWith('a[') ?
+        links.map(link => ({getAttribute:() => link})) : selector.startsWith('script') && id ? [{textContent:JSON.stringify(item)}] : []};
+    }});
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(requests.some(url => url.endsWith('-p-13')));
+  assert.equal(nodes['#offers'].children.length,5);
+  const first = nodes['#offers'].children[0].children[1].children.find(node => node.tagName === 'strong');
+  assert.equal(first.textContent.replace(/\D/g,''),'95000');
+});
+
+test('Ortak süre dolduğunda takılan mağaza panelin tamamlanmasını engellemez', async () => {
+  const key = 'comparison-aabb';
+  const reference = {title:'Atlas Isıtıcı 2200 W Siyah',brand:'Atlas',category:'general',price:1200,currency:'TRY',
+    sourceSite:'n11',productUrl:'https://www.n11.com/urun/atlas-123',variantAttributes:{color:'siyah',specifications:'2200w'}};
+  const controller = new AbortController();
+  const nodes = view({location:{search:'?id='+key},
+    chrome:{storage:{local:{get:async () => ({[key]:reference}),remove:async () => {}}}},
+    AbortSignal:{timeout:ms => ms === 55000 ? controller.signal : AbortSignal.timeout(ms)},
+    fetch:input => new URL(input).hostname === '127.0.0.1' ? Promise.resolve({ok:false,status:503}) : new Promise(() => {}),
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(nodes['#notice'].textContent,/inceleniyor/);
+  controller.abort();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(nodes['#notice'].textContent,/Trendyol · 0 aday okundu · süre doldu/);
+  assert.match(nodes['#notice'].textContent,/Yalnızca açık sayfanın fiyatı doğrulandı/);
 });
