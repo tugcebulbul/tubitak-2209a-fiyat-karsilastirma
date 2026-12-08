@@ -19,14 +19,18 @@
       <p id="reference"></p>
       <p id="markets" aria-live="polite"></p>
     </header>
-    <aside id="notice" role="status" aria-live="polite"></aside>
+    <aside id="notice" role="status" aria-live="polite">İncelenen ürün okunuyor…</aside>
     <section class="panel-section reference-section">
       <h2>İncelenen ürün</h2>
       <div id="reference-offer"></div>
     </section>
-    <section class="panel-section" aria-label="En düşük fiyatlı teklifler">
+    <section id="offers-section" class="panel-section" aria-label="En düşük fiyatlı teklifler" hidden>
       <h2>En düşük fiyatlı teklifler</h2>
       <div id="offers"></div>
+    </section>
+    <section id="possible-section" class="panel-section" hidden>
+      <h2>Olası eşleşmeler</h2>
+      <div id="possible-offers"></div>
     </section>
     <p class="disclaimer">Kargo ücretleri ve kişiye özel indirimler ödeme tutarını değiştirebilir.</p>
     <section id="recommendation" class="recommendation-box" aria-label="Yapay zekâ önerisi" hidden>

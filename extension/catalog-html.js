@@ -38,7 +38,8 @@ globalThis.CatalogHtml = (() => {
         if (name === 'script' && (type === 'application/ld+json' || type === 'application/json' || state || redux)) {
           try {
             const parsed = JSON.parse(state ? state[1] : raw);
-            const data = redux ? {productState:{product:parsed.productState?.product}} : parsed;
+            const data = redux ? {productState:{product:parsed.productState?.product},
+              publicCartPrice:globalThis.Sites?.hepsiburadaPublicCartPrice(parsed) ?? null} : parsed;
             const outputType = state || redux ? 'application/json' : type;
             result.push('<script type="' + outputType + '"' + (redux ? ' id="reduxStore"' : '') + '>',JSON.stringify(data).replace(/</g,'\\u003c'),'</script>');
           } catch { /* malformed structured data */ }

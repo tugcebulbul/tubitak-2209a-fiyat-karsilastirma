@@ -389,6 +389,19 @@ test('n11 başlık uzantılı JSON-LD ve sidebar satıcı alanları okunur', () 
   assert.equal(extracted.brand,'Apple');
   assert.equal(extracted.sellerName,'CLASSİLETİŞİM');
   assert.deepEqual(extracted.sellerRating,{value:10,scale:10});
+  const mobile = {...doc,querySelector:()=>null,querySelectorAll:selector=>selector.startsWith('a[href') ?
+    [{getAttribute:()=>'/magaza/baskasatici',textContent:'CLASSİLETİŞİM'},
+     {getAttribute:()=>'/magaza/classiletisim',textContent:'CLASSİLETİŞİM'}] : doc.querySelectorAll(selector)};
+  assert.equal(Sites.extract(mobile,url).sellerName,'CLASSİLETİŞİM');
+  const wrongSellerUrl = url.replace('magaza=classiletisim','magaza=ornek');
+  assert.equal(Sites.extract(mobile,wrongSellerUrl).sellerName,null);
+  const mainSeller = {parentElement:{querySelectorAll:()=>[
+    {getAttribute:()=>'/magaza/classiletisim',textContent:'CLASSİLETİŞİM'}]}};
+  mobile.querySelector = selector => selector === '#ask-to-seller' ? mainSeller : null;
+  const opened = Sites.extract(mobile,wrongSellerUrl,{cart:{}});
+  assert.equal(opened.sellerName,'CLASSİLETİŞİM');
+  assert.equal(opened.price,56260);
+  assert.equal(new URL(opened.productUrl).searchParams.get('magaza'),'classiletisim');
 });
 
 test('Hepsiburada satıcı teklifleri doğrudan ?magaza=SatıcıAdı bağlantısı üretir ve okur', () => {
@@ -519,6 +532,27 @@ test('Ekrandaki Trendyol v seçimi ve n11 satın alma alanı doğru numarayı ve
   assert.equal(new URL(reference.productUrl).searchParams.has('numara'),false);
   assert.equal(Compare.match(reference,trendyol),false);
   assert.equal(Compare.match(reference,Sites.extract(doc,ty.replace('v=44','v=42'),{reference})),true);
+  option.textContent = 'Ürün Seçenekleri\n40 (+5 Seçenek)\nDeğiştir';
+  const fetched = Sites.extract({querySelector:selector => selector === 'h1' ? heading :
+    selector.includes('#addToBasket') ? cart : selector === '[itemprop="brand"]' ? brand : null,
+    querySelectorAll:() => []},n11,{reference,verifySize:true});
+  assert.equal(fetched.variantAttributes.size,'40');
+});
+
+test('ID2702 38 numara farklı renk etiketleri ve Hepsiburada beden SKU adresiyle doğrulanır', () => {
+  const reference = {category:'shoe',title:'Adidas Duramo RC Unisex Spor Ayakkabı ID2702 Beyaz',
+    brand:'adidas',model:'ID2702',variantAttributes:{size:'38',color:'beyaz'},dynamicAttributes:{'model no':'ID2702'}};
+  const same = {...reference,variantAttributes:{size:'38',color:'Beyaz - Siyah'},dynamicAttributes:{'model no':'MDT18'}};
+  assert.equal(Compare.match(reference,same),true);
+  assert.equal(Compare.match(reference,{...same,model:'ID2707',title:'Adidas Duramo RC ID2707'}),false);
+  assert.equal(Compare.match(reference,{...same,variantAttributes:{size:'38 2/3',color:'beyaz'}}),false);
+  assert.equal(Compare.match(same,{...same,variantAttributes:{size:'38',color:'Cloud White / Grey Three / Core Black'}}),false);
+  const url = 'https://www.hepsiburada.com/adidas-id2702-pm-HBC123';
+  const product = {sku:'HBCV36',priceBaseVariantList:[{name:'Ayakkabı Numarası',
+    properties:[{name:'36',sku:'HBCV36'},{name:'38',sku:'HBCV38'},{name:'38 2/3',sku:'HBCV382'}]}]};
+  const doc = {querySelector:() => ({textContent:JSON.stringify({productState:{product}})})};
+  assert.equal(Sites.hepsiburadaSizeLink(doc,url,'38'),'https://www.hepsiburada.com/adidas-id2702-p-HBCV38');
+  assert.equal(Sites.hepsiburadaSizeLink(doc,url,'39'),null);
 });
 
 test('Hepsiburada İngilizce ID2702 ilanındaki 42 numara ve satıcı teklifleri okunur', () => {
@@ -586,6 +620,40 @@ test('Canlı Trendyol başlığında olmayan marka ve ID2702 açıklamadan tamam
   assert.equal(Compare.shoeCode(Sites.extract(doc,url)),null);
 });
 
+test('Trendyol aynı satıcı için herkese uygulanan sepet fiyatını seçer', () => {
+  const url = 'https://www.trendyol.com/adidas/duramo-rc-ayakkabi-p-760926017?boutiqueId=61&merchantId=1126351&v=38';
+  const title = 'adidas Duramo RC Ayakkabı';
+  const node = textContent => ({textContent,children:[],getAttribute:() => null,closest:() => null,compareDocumentPosition:() => 4});
+  const cart = node('Sepete Ekle');
+  const campaign = node('Sepette %15 İndirim\nSepette 2.889,15 TL\n3.399 TL');
+  const root = {tagName:'DIV',contains:child => child === cart,querySelectorAll:selector =>
+    selector === '.price-wrapper-container .campaign-price--variant-common-price' ? [campaign] : []};
+  const heading = {...node(title),parentElement:root};
+  const shop = {...node('OneSneakers'),getAttribute:key => key === 'href' ? '/magaza/onesneakers-m-1126351' : null,
+    parentElement:{querySelector:selector => selector === '[data-testid="score-badge"]' ? node('8.7') : null}};
+  shop.querySelector = () => null;
+  const product = {'@type':'Product',name:title,brand:'adidas',color:'Cloud White / Grey Three / Core Black',
+    offers:{'@type':'Offer',price:1806.70,priceCurrency:'TRY'}};
+  const doc = {querySelector:selector => selector === 'h1' ? heading : null,
+    querySelectorAll:selector => selector.startsWith('script') ? [node(JSON.stringify(product))]
+      : selector === 'a[href]' ? [shop] : []};
+  const offer = Sites.extract(doc,url,{cart});
+  assert.equal(offer.price,2889.15);
+  assert.equal(offer.sellerName,'OneSneakers');
+  assert.equal(offer.offerSellerVerified,true);
+  assert.equal(offer.variantAttributes.size,'38');
+  assert.equal(offer.productUrl,url);
+  const sellerView = url + '&sav=true&utm_source=share';
+  assert.equal(Sites.extract(doc,sellerView,{cart}).productUrl,url + '&sav=true');
+  const linkedOffers = {querySelectorAll:selector => selector === 'a[href]' ? [{getAttribute:() => sellerView}] : []};
+  const [link] = Sites.links(linkedOffers,Sites.siteOf(new URL(url)));
+  assert.equal(new URL(link).searchParams.get('sav'),'true');
+  assert.equal(new URL(link).searchParams.has('utm_source'),false);
+  assert.deepEqual(offer.sellerRating,{value:8.7,scale:10});
+  campaign.textContent = 'Plus Üyelerine Özel Sepette %15 İndirim Sepette 2.889,15 TL 3.399 TL';
+  assert.notEqual(Sites.extract(doc,url,{cart}).price,2889.15);
+});
+
 test('Hepsiburada Kazancımı gör 151 TL etiketini satış fiyatı olarak kullanmaz', () => {
   const url = 'https://www.hepsiburada.com/adidas-performance-id2702-duramo-rc-shoes-p-HBCV0000516IP2?magaza=sportive';
   const node = textContent => ({textContent,children:[],getAttribute:() => null,closest:() => null,compareDocumentPosition:() => 4});
@@ -604,6 +672,14 @@ test('Hepsiburada Kazancımı gör 151 TL etiketini satış fiyatı olarak kulla
   const doc = {querySelector:selector => fields[selector] ?? null,querySelectorAll:selector =>
     selector === '[data-test-id="price-current-price"]' ? [discount] : []};
   assert.equal(Sites.extract(doc,url,{cart}).price,2249);
+  const withoutSellerParameter = new URL(url);
+  withoutSellerParameter.search = '';
+  const publicPrice = Sites.extract(doc,withoutSellerParameter.href,{cart});
+  assert.equal(publicPrice.price,2249);
+  assert.equal(publicPrice.sellerName,'sportive');
+  row.textContent = 'Premium üyelere özel 2.249,00 TL Kazancımı gör 151 TL';
+  assert.equal(Sites.extract(doc,withoutSellerParameter.href,{cart}).price,null);
+  row.textContent = '';
   hasCurrent = false;
   assert.equal(Sites.extract(doc,url,{cart}).price,null);
 });
@@ -662,6 +738,29 @@ test('Galaxy A37 ve A37 5G aynı depolama, RAM ve Çam Yeşili varyantında eşl
   assert.equal(Compare.match(n11,{...trendyol,variantAttributes:{...trendyol.variantAttributes,storage:'128gb'}}),false);
 });
 
+test('Görseldeki Renk etiketi ayakkabının başlıktaki açık renk bilgisini maskelemez', () => {
+  const title = "Nike Air Force 1 '07 Leather White Hakiki Deri Sneaker Ayakkabı Beyaz Kırmızı Swoosh";
+  const url = 'https://www.trendyol.com/nike/air-force-beyaz-kirmizi-p-814803353';
+  const page = color => Sites.extract({
+    querySelector:()=>null,
+    querySelectorAll:selector=>selector.startsWith('script') ?
+      [{textContent:JSON.stringify({'@type':'Product',name:title,brand:'Nike',color})}] : []
+  },url);
+  assert.equal(page('Görseldeki Renk').variantAttributes.color,'beyaz kirmizi');
+  assert.equal(page('Siyah').variantAttributes.color,'siyah');
+});
+
+test('iPhone Laciverttaş ve Lacivert aynı kapasitede iki yönde eşleşir', () => {
+  const page = (name,color) => ({querySelector:()=>null,querySelectorAll:selector=>selector.startsWith('script') ?
+    [{textContent:JSON.stringify({'@type':'Product',name,brand:'Apple',color})}] : []});
+  const hb = Sites.extract(page('Apple iPhone 16 128GB Lacivert Taş','Laciverttaş'),'https://www.hepsiburada.com/apple-iphone-16-p-HBCV00006Y4HFN');
+  const n11 = Sites.extract(page('Apple iPhone 16 128 GB Lacivert','Lacivert'),'https://www.n11.com/urun/apple-iphone-16-59257801');
+  assert.equal(hb.variantAttributes.color,'lacivert');
+  assert.equal(Compare.match(hb,n11),true);
+  assert.equal(Compare.match(n11,hb),true);
+  assert.equal(Compare.match(hb,{...n11,variantAttributes:{...n11.variantAttributes,storage:'256gb'}}),false);
+});
+
 test('Varyant değerleri birim ve alan adı farklarıyla karşılaştırılır', () => {
   const phone = {category:'phone',title:'Atlas Z10 Telefon',brand:'Atlas',model:'Z10',
     variantAttributes:{storage:'1 TB',ram:'8 GB RAM',color:'Black'}};
@@ -698,7 +797,8 @@ test('Arama adayları sonuç ızgarasıyla sınırlanır ve çelişen ayakkabı 
   const unknown = '/adidas/duramo-rc-beyaz-kosu-ayakkabisi-p-123';
   const other = '/adidas/duramo-rc-id2702-p-124';
   const recommended = '/adidas/duramo-rc-id2707-p-125';
-  const grid = {querySelectorAll:() => [same,unknown,other].map(anchor)};
+  const backpack = '/nike/elemental-sirt-cantasi-p-126';
+  const grid = {querySelectorAll:() => [same,unknown,other,backpack].map(anchor)};
   const doc = {querySelectorAll:selector => selector === site.searchGrid ? [grid] :
     selector === 'a[href]' ? [same,unknown,other,recommended].map(anchor) : []};
   const reference = {category:'shoe',title:'Adidas Duramo RC ID2707 Ayakkabı',model:'ID2707'};
@@ -716,4 +816,29 @@ test('Arama sırasında açık telefon kapasitesi ve şampuan paketi uyuşmazlı
   const shampoo = {category:'care',title:'Atlas Şampuan',variantAttributes:{amount:'400ml',pack:'1'}};
   assert.deepEqual(find(shampoo,['/urun/atlas-sampuan-500ml-11','/urun/atlas-sampuan-400ml-2-adet-12','/urun/atlas-sampuan-400ml-13']),
     ['https://www.n11.com/urun/atlas-sampuan-400ml-13']);
+});
+
+test('Duramo serisi aynıysa eksik model olası kalır, çelişen model veya numara elenir', () => {
+  const a = {category:'shoe',title:'Adidas Duramo RC Ayakkabı',brand:'Adidas',model:'ID2707',
+    variantAttributes:{size:'38',color:'beyaz'}};
+  const b = {...a,title:'Adidas Duramo RC Erkek Ayakkabı 001',model:null};
+  assert.equal(Compare.possibleMatch(a,b),'Üretici kodu doğrulanamadı');
+  assert.equal(Compare.possibleMatch(b,a),'Üretici kodu doğrulanamadı');
+  assert.equal(Compare.match(a,b),false);
+  assert.equal(Compare.possibleMatch(a,{...b,model:'ID2702'}),null);
+  assert.equal(Compare.possibleMatch(a,{...b,variantAttributes:{...b.variantAttributes,size:'39'}}),null);
+  assert.equal(Compare.possibleMatch(a,{...b,variantAttributes:{...b.variantAttributes,color:'siyah'}}),null);
+  assert.equal(Compare.possibleMatch(a,{...b,brand:'Nike'}),null);
+});
+
+test('Olası eşleşmede diğer kategoriler de varyant çelişkisi taşıyamaz', () => {
+  const phone = {category:'phone',brand:'Samsung',title:'Samsung Galaxy A37 5G',model:'SM-A376',
+    variantAttributes:{storage:'256gb',ram:'8',color:'cam yesili'}};
+  const uncertain = {...phone,model:null,variantAttributes:{...phone.variantAttributes,ram:null}};
+  assert.ok(Compare.possibleMatch(phone,uncertain));
+  assert.equal(Compare.possibleMatch(phone,{...uncertain,variantAttributes:{...uncertain.variantAttributes,storage:'128gb'}}),null);
+  const shampoo = {category:'care',brand:'Atlas',title:'Atlas Klasik Şampuan',variantAttributes:{amount:'400ml',pack:'1',type:'sampuan'}};
+  assert.equal(Compare.possibleMatch(shampoo,{...shampoo,title:'Atlas Klasik Kuru Şampuan'}),null);
+  const general = {category:'general',brand:'Atlas',title:'Atlas Nova Max Isıtıcı',model:'AX121',variantAttributes:{color:'siyah',capacity:'2000w'}};
+  assert.equal(Compare.possibleMatch(general,{...general,model:null,variantAttributes:{color:'siyah',capacity:'2200w'}}),null);
 });

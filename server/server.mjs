@@ -98,6 +98,9 @@ async function handler(req, res) {
   finally { busy = false; }
 }
 const {COMPARE_TLS_KEY:key, COMPARE_TLS_CERT:cert, COMPARE_EXTENSION_ORIGIN:trustedOrigin} = process.env;
+if (process.env.OPENAI_API_KEY && (!key || !cert)) {
+  throw new Error('Canlı öneri servisi için TLS sertifikası ve anahtarı gerekli.');
+}
 if (key && !/^(chrome|moz)-extension:\/\/[a-z0-9-]+$/i.test(trustedOrigin ?? '')) {
   throw new Error('HTTPS servisi için COMPARE_EXTENSION_ORIGIN geçerli bir eklenti kökeni olmalı.');
 }

@@ -20,9 +20,14 @@ class Element {
 const script = readFileSync(new URL('../extension/results.js',import.meta.url),'utf8');
 const page = readFileSync(new URL('../extension/results.html',import.meta.url),'utf8');
 function view(overrides = {}) {
-  const nodes = Object.fromEntries([...page.matchAll(/id="([^"]+)"/g)].map(([, id]) => ['#' + id,new Element(id)]));
+  const nodes = Object.fromEntries([...page.matchAll(/<\w+\b[^>]*\bid="([^"]+)"[^>]*>/g)].map(([tag,id]) => {
+    const node = new Element(id);
+    node.hidden = /\shidden(?=\s|>)/.test(tag);
+    return ['#' + id,node];
+  }));
   const context = createContext({
-    document:{querySelector:selector => nodes[selector],createElement:tag => new Element(tag),
+    document:{visibilityState:overrides.requestAnimationFrame ? 'visible' : 'hidden',
+      querySelector:selector => nodes[selector],createElement:tag => new Element(tag),
       implementation:{createHTMLDocument:() => ({createElement:() => ({set innerHTML(html) { this.content = overrides.parseHtml(html); }})})}},
     CatalogHtml,
     location:{search:''}, Compare, Sites, URL, URLSearchParams, AbortSignal, TextEncoder, JSON, Intl, setTimeout,
@@ -75,6 +80,73 @@ test('Mağaza HTML içindeki olay kodları ve aktif görsel istekleri ayrıştı
   assert.match(parsed,/<meta property="og:image"/);
   assert.match(parsed,/<a href="\/urun\/ornek-123">Ürün<\/a>/);
   assert.match(parsed,/<script type="application\/ld\+json">\{"@type":"Product","name":"Atlas"\}<\/script>/);
+});
+
+test('Hepsiburada herkese açık sepet fiyatını yalnız aynı SKU ve satıcı teklifinde sıralar', () => {
+  const url = 'https://www.hepsiburada.com/nike-air-force-p-HBCV00006T1DO2';
+  const title = 'Nike Air Force 1 Spor Ayakkabı Beyaz Kırmızı';
+  const source = {'@type':'Product',name:title,brand:'Nike',sku:'HBCV00006T1DO2',
+    offers:{price:'7886.72',priceCurrency:'TRY',seller:{name:'Fullstar'}}};
+  const product = {sku:source.sku,listingId:'listing-1',isInStock:true,merchant:{name:'Fullstar'},
+    prices:[{currency:0,value:7886.72,formattedPrice:'7.886,72'}],
+    priceBaseVariantList:[{name:'Ayakkabı Numarası',selectedValue:'39',properties:[
+      {name:'39',sku:source.sku,isSelected:true},{name:'40',sku:'OTHER',isSelected:false}]}]};
+  const listing = {listingId:product.listingId,merchantName:'Fullstar',procurable:true,
+    finalPriceOnSale:7886.72,minimumPrices:[{name:'30',value:3200},{name:'non-segmented-price',value:4692.6}]};
+  function read(variant) {
+    const fragment = '<script>window.HERMES.YORUMLAR = Object.assign({}, {a:{\'STATE\': ' +
+      JSON.stringify({data:{selectedVariant:variant}}) + '}})</script>';
+    const raw = JSON.stringify({productState:{product},voltranState:{fragmentsMap:{a:{html:fragment}}}})
+      .replaceAll('<','\\u003c');
+    const clean = CatalogHtml.sanitize('<script id="reduxStore" type="mime/invalid">' + raw + '</script>');
+    assert.doesNotMatch(clean,/HERMES|fragmentsMap/);
+    const textContent = clean.match(/id="reduxStore">([^]*?)<\/script>/)[1];
+    return Sites.extract({querySelector:selector=>selector==='script[id="reduxStore"]' ? {textContent} : null,
+      querySelectorAll:selector=>selector.startsWith('script') ? [{textContent:JSON.stringify(source)}] : []},url);
+  }
+  const selected = {sku:source.sku,variantListing:[listing]};
+  const discounted = read(selected);
+  assert.equal(discounted.price,4692.6);
+  assert.equal(discounted.sellerName,'Fullstar');
+  assert.equal(discounted.variantAttributes.size,'39');
+  assert.equal(discounted.fieldSource.price,'Hepsiburada · genel sepet fiyatı');
+  const alternative = {...discounted,price:4871.21,sourceSite:'n11',productUrl:'https://www.n11.com/urun/nike-air-force-123'};
+  assert.deepEqual(Compare.top(discounted,[alternative,discounted]).map(offer=>offer.price),[4692.6,4871.21]);
+  assert.equal(read({...selected,sku:'OTHER'}).price,7886.72);
+  for (const invalidListing of [
+    {...listing,listingId:'listing-2'},{...listing,merchantName:'Başka satıcı'},{...listing,procurable:false},
+    {...listing,minimumPurchasableQuantity:2},{...listing,finalPriceOnSale:7999},
+    {...listing,minimumPrices:[{name:'30',value:3200},{name:'premium',value:3000}]},
+    {...listing,minimumPrices:[...listing.minimumPrices,{name:'non-segmented-price',value:4500}]}
+  ]) assert.equal(read({...selected,variantListing:[invalidListing]}).price,7886.72);
+});
+
+test('Trendyol satıcı HTML verisi eksikse açılan sayfada doğru satıcı ve beden aranır', async () => {
+  const key = 'comparison-aabb';
+  const base = 'https://www.trendyol.com/adidas/duramo-rc-ayakkabi-p-760926017?boutiqueId=61';
+  const target = base + '&merchantId=106971&v=38';
+  const wrongSize = base + '&merchantId=395432&v=38';
+  const reference = {title:'Adidas Duramo RC Ayakkabı',brand:'Adidas',category:'shoe',
+    variantAttributes:{size:'38',color:'beyaz'},price:2889.15,currency:'TRY',sellerName:'OneSneakers',
+    productUrl:base + '&merchantId=1126351&v=38',sourceSite:'Trendyol',
+    sellerLinks:[{productUrl:target,sellerName:'Samuraysport',verifySize:true},
+      {productUrl:wrongSize,sellerName:'Doğan Sport',verifySize:true}]};
+  const attempted = [];
+  const nodes = view({location:{search:'?id=' + key},setTimeout:callback => callback(),
+    chrome:{storage:{local:{get:async () => ({[key]:reference}),remove:async () => {}}},
+      runtime:{sendMessage:async message => {
+        assert.equal(message.type,'readRenderedTrendyolSeller');
+        attempted.push(message.url);
+        return {...reference,sellerLinks:[],offerSellerVerified:true,
+          ...(message.url === target ? {productUrl:target,price:2474.25,sellerName:'Samuraysport'} :
+            {productUrl:wrongSize,price:1800,sellerName:'Doğan Sport',variantAttributes:{size:'40',color:'beyaz'}})};
+      }}},
+    fetch:async input => ({ok:true,text:async () => input}),
+    parseHtml:() => ({querySelector:() => null,querySelectorAll:() => []})});
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(attempted,[target,wrongSize]);
+  const prices = nodes['#offers'].children.map(row => row.children[1].children.find(node => node.tagName === 'strong').textContent.replace(/\D/g,''));
+  assert.deepEqual(prices,['247425','288915']);
 });
 
 test('Pazaryeri aramaları engellendiğinde açık eşleşen sekme fiyatı listelenir', async () => {
@@ -289,20 +361,205 @@ test('Dördüncü sayfadaki on üçüncü aday daha ucuzsa ilk beşe girer', asy
   assert.equal(first.textContent.replace(/\D/g,''),'95000');
 });
 
-test('Ortak süre dolduğunda takılan mağaza panelin tamamlanmasını engellemez', async () => {
+test('Açık ürün ve doğrulanan teklif tarama ve önbellek temizliği bitmeden görünür', async () => {
   const key = 'comparison-aabb';
   const reference = {title:'Atlas Isıtıcı 2200 W Siyah',brand:'Atlas',category:'general',price:1200,currency:'TRY',
     sourceSite:'n11',productUrl:'https://www.n11.com/urun/atlas-123',variantAttributes:{color:'siyah',specifications:'2200w'}};
   const controller = new AbortController();
+  const matching = {...reference,price:1050,sourceSite:'Trendyol',productUrl:'https://www.trendyol.com/atlas/isitici-p-123'};
+  let openTab, firstFrame;
+  let requests = 0;
   const nodes = view({location:{search:'?id='+key},
-    chrome:{storage:{local:{get:async () => ({[key]:reference}),remove:async () => {}}}},
+    requestAnimationFrame:callback => { firstFrame = callback; },
+    setTimeout:(callback,ms) => ms === 0 ? setImmediate(callback) : undefined,clearTimeout,
+    chrome:{storage:{local:{get:async () => ({[key]:reference}),remove:() => new Promise(() => {})}},
+      tabs:{query:async () => [{id:1,url:reference.productUrl},{id:2,url:matching.productUrl}],
+        sendMessage:id => id === 1 ? new Promise(() => {}) : new Promise(resolve => { openTab = resolve; })}},
     AbortSignal:{timeout:ms => ms === 55000 ? controller.signal : AbortSignal.timeout(ms)},
-    fetch:input => new URL(input).hostname === '127.0.0.1' ? Promise.resolve({ok:false,status:503}) : new Promise(() => {}),
+    fetch:input => {
+      requests++;
+      return new URL(input).hostname === '127.0.0.1' ? Promise.resolve({ok:false,status:503}) : new Promise(() => {});
+    },
   });
   await new Promise(resolve => setImmediate(resolve));
   assert.match(nodes['#notice'].textContent,/inceleniyor/);
+  assert.equal(nodes['#reference-offer'].children[0].dataset.site,'n11');
+  assert.equal(nodes['#offers-section'].hidden,true);
+  assert.equal(nodes['#offers'].children.length,0);
+  assert.equal(requests,0);
+  firstFrame();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(requests > 0);
+  assert.equal(nodes['#offers-section'].hidden,true);
+  openTab(matching);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(nodes['#notice'].textContent,/1 alternatif teklif doğrulandı. Arama sürüyor/);
+  assert.equal(nodes['#offers-section'].hidden,false);
+  assert.equal(nodes['#offers'].children[0].dataset.site,'Trendyol');
   controller.abort();
   await new Promise(resolve => setImmediate(resolve));
   assert.match(nodes['#notice'].textContent,/Trendyol · 0 aday okundu · süre doldu/);
-  assert.match(nodes['#notice'].textContent,/Yalnızca açık sayfanın fiyatı doğrulandı/);
+  assert.match(nodes['#notice'].textContent,/Aynı varyant için 2 fiyat doğrulandı/);
+});
+
+for (const available of [true,false]) test('n11 renk bağlantısı ürün verisiyle doğrulanır (' + available + ')',async () => {
+  const key = 'comparison-aabb';
+  const candidate = 'https://www.n11.com/urun/apple-iphone-16-128-gb-59257801';
+  const requested = candidate + '?renk=lacivert';
+  const reference = {title:'Apple iPhone 16 128 GB Lacivert Taş',category:'phone',brand:'Apple',
+    variantAttributes:{storage:'128gb',color:'lacivert'},sourceSite:'Hepsiburada',
+    productUrl:'https://www.hepsiburada.com/apple-iphone-16-p-HBCV00006Y4HFN',price:75102.06,currency:'TRY'};
+  const calls = [];
+  const nodes = view({location:{search:'?id='+key},setTimeout:callback=>callback(),
+    chrome:{storage:{local:{get:async()=>({[key]:reference}),remove:async()=>{}}}},
+    fetch:async input => { calls.push(input); return {ok:true,text:async()=>input}; },
+    parseHtml(input) {
+      const url = new URL(input);
+      const isCandidate = input === candidate || input === requested;
+      const listing = {'@type':'Product',name:'Apple iPhone 16 128 GB',brand:'Apple',
+        ...(input === candidate ? {color:'Siyah'} : available ? {color:'Lacivert'} : {}),
+        offers:{price:'73321.76',priceCurrency:'TRY'}};
+      return {querySelector:()=>null,querySelectorAll:selector=>
+        selector==='a[href]' && url.hostname==='www.n11.com' && url.searchParams.has('q') ? [{getAttribute:()=>candidate}] :
+        selector.startsWith('script') && isCandidate ? [{textContent:JSON.stringify(listing)}] : []};
+    }
+  });
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.ok(calls.includes(requested));
+  assert.equal(nodes['#offers'].children.some(node=>node.dataset.site==='n11'),available);
+});
+
+test('Olası Duramo eşleşmesi ayrı bağlantı olarak görünür ve doğrulanmış sıralamaya girmez', async () => {
+  const key = 'comparison-aabb';
+  const title = 'Adidas Duramo RC Beyaz Ayakkabı';
+  const reference = {title,category:'shoe',brand:'Adidas',model:'ID2707',variantAttributes:{size:'38',color:'beyaz'},
+    currency:'TRY',price:2000,sourceSite:'Trendyol',productUrl:'https://www.trendyol.com/adidas/duramo-rc-p-760926017?v=38'};
+  const candidate = 'https://www.n11.com/urun/adidas-duramo-rc-erkek-ayakkabi-001-44213473';
+  const requests = [];
+  const nodes = view({location:{search:'?id='+key},setTimeout:callback => callback(),
+    chrome:{storage:{local:{get:async () => ({[key]:reference}),remove:async () => {}}}},
+    fetch:async input => {requests.push(input); return {ok:true,text:async()=>input};},
+    parseHtml(input) {
+      const url = new URL(input);
+      const item = {'@type':'Product',name:'Adidas Duramo RC Erkek Ayakkabı 001',brand:'Adidas',color:'beyaz',size:'38',
+        offers:{'@type':'Offer',price:1000,priceCurrency:'TRY'}};
+      return {querySelector:()=>null,querySelectorAll:selector =>
+        selector === 'a[href]' && url.hostname === 'www.n11.com' && url.searchParams.has('q') ? [{getAttribute:()=>candidate}] :
+        selector.startsWith('script') && input === candidate ? [{textContent:JSON.stringify(item)}] : []};
+    }});
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(requests.map(url=>new URL(url).searchParams.get('q')).includes('Adidas duramo rc 38 beyaz'));
+  assert.equal(nodes['#possible-section'].hidden,false);
+  assert.equal(nodes['#possible-offers'].children.length,1);
+  const card = nodes['#possible-offers'].children[0];
+  const [thumbnail,details] = card.children;
+  assert.equal(card.dataset.site,'n11');
+  assert.equal(thumbnail.className,'thumb');
+  assert.equal(details.className,'card-body');
+  assert.equal(details.children.find(node=>node.tagName==='a').href,candidate);
+  assert.ok(details.children.some(node=>/Üretici kodu doğrulanamadı/.test(node.textContent)));
+  assert.ok(!details.children.some(node=>node.className==='price'));
+  assert.equal(nodes['#offers'].children.some(node=>node.dataset.site === 'n11'),false);
+});
+
+for (const site of ['Trendyol','n11']) for (const available of [true,false]) {
+  test(site + ' 40 numara doğrulandığında fiyat, doğrulanmadığında ilan bağlantısı gösterir (' + available + ')', async () => {
+  const key = 'comparison-aabb';
+  const title = "Nike Air Force 1 '07 Leather White Hakiki Deri Unisex Sneaker Ayakkabı Beyaz Kırmızı Swoosh";
+  const url = site === 'Trendyol' ? 'https://www.trendyol.com/nike/air-force-beyaz-kirmizi-p-814803353' :
+    'https://www.n11.com/urun/nike-air-force-beyaz-kirmizi-123';
+  const requested = url + (site === 'Trendyol' ? '?v=40' : '?numara=40');
+  const unreadable = site === 'Trendyol' ? 'https://www.trendyol.com/nike/air-force-p-814803355' :
+    'https://www.n11.com/urun/nike-air-force-456';
+  const reference = {category:'shoe',title,brand:'Nike',gtin:'4006381333931',variantAttributes:{size:'40',color:'beyaz kirmizi'},
+    currency:'TRY',price:7886.72,sourceSite:'Hepsiburada',productUrl:'https://www.hepsiburada.com/nike-air-force-p-HBCV00006R2WY9'};
+  const requests = [];
+  const nodes = view({location:{search:'?id='+key},setTimeout:callback=>callback(),
+    chrome:{storage:{local:{get:async()=>({[key]:reference}),remove:async()=>{}}}},
+    fetch:async input=>{
+      requests.push(input);
+      return input===unreadable ? {ok:false,status:403} : {ok:true,text:async()=>input};
+    },
+    parseHtml(input) {
+      const address = new URL(input);
+      const match = available && input===requested;
+      const product = {'@type':'Product',name:title,brand:'Nike',size:match?'40':'38',gtin13:match?'4006381333931':'4006381333948',
+        offers:{'@type':'Offer',price:input===requested?6100:5000,priceCurrency:'TRY'}};
+      return {querySelector:()=>null,querySelectorAll:selector=>
+        selector==='a[href]' && address.hostname===new URL(url).hostname && address.searchParams.has('q') ?
+          ([title,'4006381333931'].includes(address.searchParams.get('q')) ? [unreadable] : [url]).map(href => ({getAttribute:()=>href})) :
+        selector.startsWith('script') && (input===url || input===requested) ? [{textContent:JSON.stringify(product)}] : []};
+    }});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.ok(requests.indexOf(unreadable) >= 0 && requests.indexOf(unreadable) < requests.indexOf(requested));
+  const first = nodes['#offers'].children[0];
+  if (available) {
+    assert.equal(first.dataset.site,site);
+    assert.equal(first.children[1].children.find(child=>child.tagName==='strong').textContent.replace(/\D/g,''),'610000');
+  } else {
+    assert.equal(first.dataset.site,undefined);
+    const entry = nodes['#possible-offers'].children[0].children[1];
+    assert.equal(entry.children.find(node=>node.tagName==='a').href,url);
+    assert.ok(entry.children.some(node=>/40 numaranın fiyatı doğrulanamadı/.test(node.textContent)));
+    assert.ok(!entry.children.some(node=>node.className==='price'));
+  }
+  });
+}
+
+test('Aday sayfası okunup ürün kaydı çıkarılamadığında tarama kısmi olarak bildirilir', async () => {
+  const key = 'comparison-aabb';
+  const reference = {title:'Atlas M1 Telefon 128 GB Siyah',brand:'Atlas',category:'phone',
+    productUrl:'https://www.n11.com/urun/atlas-123',sourceSite:'n11',price:1200,currency:'TRY',
+    variantAttributes:{storage:'128gb',color:'siyah'}};
+  const candidate = 'https://www.trendyol.com/atlas/atlas-m1-p-123';
+  const nodes = view({
+    location:{search:'?id='+key},setTimeout:callback=>callback(),
+    chrome:{storage:{local:{get:async()=>({[key]:reference}),remove:async()=>{}}}},
+    fetch:async input=>({ok:true,text:async()=>input}),
+    parseHtml(input) {
+      const url = new URL(input);
+      return {querySelector:()=>null,querySelectorAll:selector=>
+        selector==='a[href]' && url.hostname==='www.trendyol.com' && url.searchParams.has('q') ?
+          [{getAttribute:()=>candidate}] : []};
+    }
+  });
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.match(nodes['#notice'].textContent,/Trendyol · 0 aday okundu · bazı sayfalar okunamadı/);
+  assert.equal(nodes['#reference-offer'].children[0].dataset.site,'n11');
+});
+
+test('n11 Elidor ilanından doğru Hepsiburada katalog ürünü bulunur', async () => {
+  const key = 'comparison-aabb';
+  const base = 'https://www.hepsiburada.com/elidor-400-ml-';
+  const catalog = base + 'pm-HBC000018QHEQ';
+  const product = {'@type':'Product',name:'Elidor Superblend Saç Bakım Şampuanı Anında Onarıcı Bakım C Vitamini Keratin Seramid 400 ml',
+    brand:'Elidor',sku:'HBCV000018QHER',url:base+'p-HBCV000018QHER',
+    offers:{'@type':'Offer',url:base+'p-HBCV000018QHER',price:119.9,priceCurrency:'TRY'}};
+  const reference = {title:'Elidor Superblend Anında Onarıcı Şampuan 400 Ml C Vitamini Keratin Seramid Tarı',
+    brand:'Diğer',category:'care',sourceSite:'n11',productUrl:'https://www.n11.com/urun/elidor-tari-141176086?magaza=tarin',
+    price:1094.95,currency:'TRY',variantAttributes:{type:'sampuan',amount:'400ml',pack:'1'}};
+  const state = {productState:{product:{productId:'HBC000018QHEQ',sku:product.sku,brand:'Elidor',isInStock:true,
+    merchant:{name:'Hepsiburada'},prices:[{value:119.9,formattedPrice:'119,90',currency:0}]}}};
+  const detail = {querySelector:selector=>selector==='script[id="reduxStore"]' ? {textContent:JSON.stringify(state)} : null,
+    querySelectorAll:selector=>selector.startsWith('script') ? [{textContent:JSON.stringify(product)}] : []};
+  const nodes = view({location:{search:'?id='+key},setTimeout:callback=>callback(),
+    chrome:{storage:{local:{get:async()=>({[key]:reference}),remove:async()=>{}}}},
+    fetch:async input=>({ok:true,text:async()=>input}),
+    parseHtml(input) {
+      if (input === catalog) return detail;
+      const query = new URL(input).searchParams.get('q');
+      return {querySelector:()=>null,querySelectorAll:selector=>
+        selector==='a[href]' && input.startsWith(base.split('/elidor')[0]) &&
+        Compare.clean(query)==='elidor superblend aninda onarici sampuan 400 ml' ? [{getAttribute:()=>catalog}] : []};
+    }
+  });
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(nodes['#offers'].children.map(row=>row.dataset.site),['Hepsiburada','n11']);
+  const hb = Sites.extract(detail,catalog);
+  assert.equal(hb.sellerName,'Hepsiburada');
+  assert.equal(Compare.match(hb,reference),true);
+  assert.equal(Compare.match(reference,hb),true);
+  assert.equal(Compare.match(hb,{...reference,brand:'Başka marka'}),false);
+  assert.equal(Compare.match(hb,{...reference,variantAttributes:{...reference.variantAttributes,pack:'2'}}),false);
+  assert.equal(Sites.extract(detail,base+'pm-HBC000099999'),null);
 });

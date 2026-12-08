@@ -22,7 +22,7 @@ Edge, Brave ve Opera'nın eklenti yönetim ekranlarından aynı Chromium klasör
    node server/server.mjs
    ```
 
-2. Panelde en az bir teklif doğrulandığında **Yapay zekâ önerisi al** düğmesini kullan. Eklenti, yerel HTTPS servisine en ucuz beş doğrulanmış teklifin (varsa daha az) fiyat ve puan alanlarını gönderir. Model adı `OPENAI_MODEL` değişkeniyle değiştirilebilir ve API çağrısı hesapta ücret oluşturabilir.
+2. Panelde en az iki teklif doğrulandığında **Yapay zekâ önerisi al** düğmesini kullan. Eklenti, yerel HTTPS servisine en ucuz beş doğrulanmış teklifin (varsa daha az) fiyat ve puan alanlarını gönderir. Model adı `OPENAI_MODEL` değişkeniyle değiştirilebilir ve API çağrısı hesapta ücret oluşturabilir.
 3. İş bitince sunucuyu Ctrl+C ile durdur ve `Remove-Item Env:OPENAI_API_KEY` çalıştır.
 
 Servise yalnızca fiyat, para birimi, teklif kimliği, ürün ve satıcı puanları, puan ölçekleri ve değerlendirme sayısı gider. Boş alanlar JSON'da null olarak temsil edilir. Anahtar Node.js ortam değişkenindedir. Model gerekçeyi alan ve değer çiftleri olarak döndürür. Sunucu her değeri teklif kaydıyla karşılaştırır.
@@ -39,11 +39,11 @@ Servise yalnızca fiyat, para birimi, teklif kimliği, ürün ve satıcı puanla
 | server/server.mjs | Yerel öneri servisi ve yapılandırılmış LLM yanıtı |
 | research/ | Sentetik geliştirme verisi, ölçüm komutları, saha ve kullanılabilirlik kayıtları |
 
-Eklenti her arama sorgusunun bağlantı olarak yayımlanan en fazla altı sayfasını izler ve mağaza başına en fazla 60 aday ürünü kontrol eder. Sayfalama veya aday sınırına ulaşıldığında panel kısmi tarama bildirimi verir. Arama sayfası veya ürün sayfası erişimi kısıtlanırsa ilgili sitede istek zinciri durur. Bazı siteler adayları JavaScript ile yüklediğinden aday listesi boş kalabilir. Sonuç kartında gözlem zamanı ve fiyatın çıkarıldığı alan gösterilir. Yeterli renk, kapasite, seçili numara veya paket bilgisi yoksa eşleşme çıkmayabilir. Kişisel bakımda tekli paket bilgisi de açıkça belirtilmelidir.
+Eklenti her arama sorgusunun bağlantı olarak yayımlanan sonraki sayfalarını ortak 55 saniye içinde izler. Arama sayfasına erişim reddedildiğinde veya mağaza HTTP 429 döndürdüğünde ilgili mağaza taraması durur. Tek bir ürün sayfasında diğer türden bir hata olduğunda tarama sonraki adaylarla sürer ve kapsam bildirimi gösterilir. Açık ürün kartı hemen gösterilir. Doğrulanan teklifler tarama sırasında güncellenir. Bazı siteler adayları JavaScript ile yüklediğinden aday listesi boş kalabilir. Sonuç kartında gözlem zamanı ve fiyatın çıkarıldığı alan gösterilir. Yeterli renk, kapasite, seçili numara veya paket bilgisi yoksa eşleşme çıkmayabilir. Kişisel bakımda tekli paket bilgisi de açıkça belirtilmelidir.
 
 ## Araştırma ve doğrulama
 
-`node --test research/core.test.mjs research/results.test.mjs` komutuyla birim ve entegrasyon testlerini çalıştır. `node research/evaluate.mjs` komutu, üç kategoride 15 aynı ve 15 farklı örnekten oluşan 90 sentetik çift üzerinde iki yöntemi karşılaştırır. Sentetik veriler geliştirmenin tekrarlanabilir kontrolü içindir. Saha verilerinin nasıl toplanacağı ve sonuçların nasıl raporlanacağı `research/SAHA-PLANI.md` dosyasındadır.
+`npm test` komutuyla birim ve entegrasyon testlerini çalıştır. `node research/evaluate.mjs` komutu, üç kategoride 15 aynı ve 15 farklı örnekten oluşan 90 sentetik çift üzerinde iki yöntemi karşılaştırır. Sentetik veriler geliştirmenin tekrarlanabilir kontrolü içindir. Saha verilerinin nasıl toplanacağı ve sonuçların nasıl raporlanacağı `research/SAHA-PLANI.md` dosyasındadır. `node research/measure.mjs saha-olcumleri.json` komutu veri çıkarımı, öneri ve SUS kayıtlarına ek olarak isteğe bağlı `performance` dizisini işler. Her performans kaydında `browser` (ad ve sürüm), `referenceMs` (tıklamadan ürün kartına), `totalMs` (tıklamadan taramanın sonuna) ve varsa `memoryBytes` bulunur. Tarayıcı bazında örnek sayısı, medyan ve aralık raporlanır.
 
 Tarayıcı mimarisi için [Chrome çapraz kaynak istekleri](https://developer.chrome.com/docs/extensions/develop/concepts/network-requests) ve [MDN arka plan betikleri](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/Background_scripts) kullanıldı. Yapılandırılmış model yanıtı [OpenAI Structured Outputs](https://developers.openai.com/api/docs/guides/structured-outputs) ile uygulanmıştır.
 ## Teşhis ve ölçümler
