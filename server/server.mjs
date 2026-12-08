@@ -24,6 +24,11 @@ const schema = {
     missingData:{type:'boolean'}
   }
 };
+const apiKey = process.env.LLM_API_KEY || process.env.OPENAI_API_KEY || '';
+const isGeminiKey = /^AIza/i.test(apiKey);
+const llmEndpoint = process.env.OPENAI_BASE_URL ||
+  (isGeminiKey ? 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions' : 'https://api.openai.com/v1/chat/completions');
+const llmModel = process.env.LLM_MODEL || process.env.OPENAI_MODEL || (isGeminiKey ? 'gemini-2.5-flash' : 'gpt-4.1-mini');
 let busy = false, lastRequest = 0;
 async function handler(req, res) {
   const origin = req.headers.origin ?? '';
@@ -38,7 +43,7 @@ async function handler(req, res) {
     res.writeHead(code, {'Content-Type':'application/json','Cache-Control':'no-store'});
     res.end(JSON.stringify(value));
   }
-  if (req.method === 'GET' && req.url === '/health') { send(200, {configured:Boolean(process.env.OPENAI_API_KEY)}); return; }
+  if (req.method === 'GET' && req.url === '/health') { send(200, {configured:Boolean(apiKey)}); return; }
   if (!['/recommend','/catalog/search'].includes(req.url) || !extensionOrigin) { send(403, {error:'İstek kaynağı desteklenmiyor.'}); return; }
   if (req.method === 'OPTIONS') { res.writeHead(204).end(); return; }
   if (req.method !== 'POST' || req.headers['content-type'] !== 'application/json') {
@@ -63,7 +68,7 @@ async function handler(req, res) {
     } catch { if (!res.headersSent) send(502,{error:'Yetkili katalog okunamadı.'}); }
     return;
   }
-  if (!process.env.OPENAI_API_KEY) { send(503, {error:'API anahtarı ayarlanmalı.'}); return; }
+  if (!apiKey) { send(503, {error:'API anahtarı ayarlanmalı.'}); return; }
   if (busy || Date.now() - lastRequest < 2000) { send(429, {error:'Biraz sonra yeniden deneyin.'}); return; }
   busy = true;
   try {
@@ -77,11 +82,11 @@ async function handler(req, res) {
     try { offers = JSON.parse(body); } catch { send(400, {error:'Geçersiz JSON.'}); return; }
     if (!validOffers(offers)) { send(400, {error:'Teklif şeması geçersiz.'}); return; }
     lastRequest = Date.now();
-    const response = await fetch('https://api.openai.com/v1/chat/completions', {
+    const response = await fetch(llmEndpoint, {
       method:'POST', signal:AbortSignal.timeout(20000),
-      headers:{Authorization:'Bearer ' + process.env.OPENAI_API_KEY,'Content-Type':'application/json'},
+      headers:{Authorization:'Bearer ' + apiKey,'Content-Type':'application/json'},
       body:JSON.stringify({
-        model:process.env.OPENAI_MODEL || 'gpt-4.1-mini',
+        model:llmModel,
         messages:[
           {role:'system',content:'Aynı ürünün doğrulanmış tekliflerinden birini seç. Fiyatı, ölçeğe oranlanmış ürün ve satıcı puanlarını ve değerlendirme sayısını birlikte değerlendir. Eksik puanı sıfır varsayma. Benzer göstergelerde düşük fiyatı seç. Gerekçe olarak seçimde kullandığın en çok dört alanın seçilen kayıttaki tam değerlerini ver. Puanlarda özgün ölçeği, diğer alanlarda null kullan. Seçilen teklifte herhangi bir gerekçe alanı null ise missingData true olmalı. Bilgi uydurma.'},
           {role:'user',content:JSON.stringify(offers)}
@@ -98,7 +103,7 @@ async function handler(req, res) {
   finally { busy = false; }
 }
 const {COMPARE_TLS_KEY:key, COMPARE_TLS_CERT:cert, COMPARE_EXTENSION_ORIGIN:trustedOrigin} = process.env;
-if (process.env.OPENAI_API_KEY && (!key || !cert)) {
+if (apiKey && (!key || !cert)) {
   throw new Error('Canlı öneri servisi için TLS sertifikası ve anahtarı gerekli.');
 }
 if (key && !/^(chrome|moz)-extension:\/\/[a-z0-9-]+$/i.test(trustedOrigin ?? '')) {
