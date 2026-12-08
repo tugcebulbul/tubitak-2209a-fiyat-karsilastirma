@@ -2,7 +2,7 @@
 (() => {
   const api = globalThis.browser ?? chrome;
   const site = Sites.siteOf(new URL(location.href));
-  const read = () => Sites.extract(document, location.href, {cart:buyButton()});
+  const read = (verifySize = false) => Sites.extract(document, location.href, {cart:buyButton(),verifySize});
   const label = 'Fiyatları Karşılaştır';
   let mounted, mountedCart, panel, pending = false, timer, previousFocus;
   let lastPage = location.href;
@@ -104,7 +104,7 @@
     });
   }
   api.runtime.onMessage.addListener((message, _sender, reply) => {
-    if (message.type === 'readProduct') reply(read());
+    if (message.type === 'readProduct') reply(read(message.verifySize === true));
     if (message.type === 'inspectPageDom') {
       void inspectPage().then(reply,() => reply({site:site.name,state:'DOM incelemesi başarısız'}));
       return true;
@@ -124,6 +124,22 @@
       pool.find(node => [node.textContent,node.getAttribute('aria-label'),node.getAttribute('title')]
         .some(value => /^(sepete ekle|sepete at)(\b|$)/.test(Compare.clean(value))));
   }
+  function cleanupMount() {
+    if (!mounted) return;
+    mounted.restore?.();
+    mounted.host.remove();
+    mounted = null;
+  }
+  function saveStyles(el, props) {
+    if (!el?.style) return () => {};
+    const prev = props.map(p => [p, el.style.getPropertyValue(p), el.style.getPropertyPriority(p)]);
+    return () => {
+      for (const [p, val, pri] of prev) {
+        if (val) el.style.setProperty(p, val, pri);
+        else el.style.removeProperty(p);
+      }
+    };
+  }
   function mount() {
     if (lastPage !== location.href) {
       lastPage = location.href;
@@ -132,21 +148,26 @@
     const onProduct = site.product.test(location.pathname);
     const cart = onProduct ? buyButton() ?? document.querySelector('h1') : null;
     if (cart === mountedCart && mounted?.host.isConnected) return;
-    mounted?.host.remove();
-    mounted = null;
+    cleanupMount();
     mountedCart = cart;
     if (!cart) return;
+    const rawTarget = cart.matches?.('a,button,[role="button"]') ? cart : cart.closest?.('a,button,[role="button"]') ?? cart.querySelector?.('button,[role="button"],a') ?? cart;
+    const position = rawTarget;
+    const isHeading = position.tagName === 'H1';
+    const useOriginalLayout = isHeading || site.name === 'Trendyol';
     const host = document.createElement('span');
     const shadow = host.attachShadow({mode:'closed'});
     const sheet = document.createElement('style');
-    sheet.textContent = `.fk-btn{display:inline-flex;align-items:center;gap:6px;background:linear-gradient(135deg,#1d4ed8,#15803d);color:#fff;border:1px solid rgba(15,23,42,.12);border-radius:999px;font:600 12.5px/1.2 system-ui,-apple-system,sans-serif;padding:7px 12px;cursor:pointer;box-shadow:0 2px 8px rgba(29,78,216,.22);transition:transform .12s ease,box-shadow .12s ease,opacity .12s ease;white-space:nowrap}` +
+    sheet.textContent = `.fk-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;${useOriginalLayout ? 'border-radius:999px;' : 'min-height:36px;height:100%;box-sizing:border-box;border-radius:8px;'}background:linear-gradient(135deg,#1d4ed8,#15803d);color:#fff;border:1px solid rgba(15,23,42,.12);font:600 12.5px/1.2 system-ui,-apple-system,sans-serif;padding:7px 12px;cursor:pointer;box-shadow:0 2px 8px rgba(29,78,216,.22);transition:transform .12s ease,box-shadow .12s ease,opacity .12s ease;white-space:nowrap}` +
       `.fk-btn:hover:not(:disabled){transform:translateY(-1px);box-shadow:0 4px 12px rgba(29,78,216,.3)}` +
       `.fk-btn:active:not(:disabled){transform:translateY(0)}` +
       `.fk-btn:focus-visible{outline:2px solid #2563eb;outline-offset:2px}` +
       `.fk-btn:disabled{opacity:.65;cursor:wait}`;
     const button = document.createElement('button');
     button.className = 'fk-btn';
-    Object.assign(host.style,{all:'initial',display:'inline-flex',verticalAlign:'middle',maxWidth:'100%',margin:'6px 0 6px 8px'});
+    Object.assign(host.style, useOriginalLayout
+      ? {all:'initial',display:'inline-flex',verticalAlign:'middle',maxWidth:'100%',margin:'6px 0 6px 8px'}
+      : {all:'initial',display:'inline-flex',alignItems:'center',flex:'0 0 auto',position:'relative',zIndex:'2',verticalAlign:'middle',maxWidth:'100%',margin:'0'});
     button.type = 'button';
     if (typeof document.createElementNS === 'function') {
       const icon = document.createElementNS('http://www.w3.org/2000/svg','svg');
@@ -174,9 +195,46 @@
       button.disabled = false;
     });
     shadow.append(sheet,button);
-    const position = cart.closest('a,button,[role="button"]') ?? cart;
-    position.insertAdjacentElement('afterend',host);
-    mounted = {host,shadow};
+    let restore = null;
+    if (useOriginalLayout) {
+      position.insertAdjacentElement('afterend',host);
+    } else {
+      const parent = position.parentElement;
+      const parentStyle = typeof getComputedStyle === 'function' && parent ? getComputedStyle(parent) : null;
+      const isRowFlex = parentStyle && (parentStyle.display === 'flex' || parentStyle.display === 'inline-flex') && parentStyle.flexDirection.startsWith('row');
+      const visibleSiblings = parent ? [...parent.children].filter(el => el !== position && el !== host && el.getClientRects?.().length) : [];
+      const restorePos = saveStyles(position, ['flex', 'min-width', 'width', 'max-width']);
+      position.style?.setProperty('flex', '1 1 0%', 'important');
+      position.style?.setProperty('min-width', '0', 'important');
+      position.style?.setProperty('width', 'auto', 'important');
+      position.style?.setProperty('max-width', '100%', 'important');
+      if (isRowFlex || visibleSiblings.length === 0) {
+        const restoreParent = saveStyles(parent, ['display', 'flex-direction', 'flex-wrap', 'align-items', 'gap']);
+        if (parent?.style) {
+          if (!isRowFlex) {
+            parent.style.setProperty('display', 'flex', 'important');
+            parent.style.setProperty('flex-direction', 'row', 'important');
+          }
+          parent.style.setProperty('flex-wrap', 'nowrap', 'important');
+          parent.style.setProperty('align-items', isRowFlex ? 'center' : 'stretch', 'important');
+          parent.style.setProperty('gap', '8px', 'important');
+        }
+        position.insertAdjacentElement('afterend', host);
+        restore = () => { restorePos(); restoreParent(); };
+      } else {
+        const row = document.createElement('span');
+        row.setAttribute('data-fk-row', '1');
+        Object.assign(row.style, {all:'initial',display:'flex',flexDirection:'row',flexWrap:'nowrap',alignItems:'stretch',gap:'8px',width:'100%',maxWidth:'100%',boxSizing:'border-box'});
+        position.insertAdjacentElement('beforebegin', row);
+        row.append(position, host);
+        restore = () => {
+          restorePos();
+          if (row.parentNode) row.insertAdjacentElement('beforebegin', position);
+          row.remove();
+        };
+      }
+    }
+    mounted = {host,shadow,restore};
   }
   new MutationObserver(() => {
     if (timer) return;
