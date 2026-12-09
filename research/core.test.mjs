@@ -7,6 +7,8 @@ import '../extension/adapters/hepsiburada.js';
 import '../extension/adapters/n11.js';
 import '../extension/sites.js';
 import { pairs } from './fixtures.mjs';
+import {normalizeLlmKey} from '../server/llm-key.mjs';
+import {buildRecommendation} from '../server/llm-recommendation.mjs';
 
 test('Aynı başlığı taşıyan başka ürünün yapılandırılmış fiyatı ve satıcısı kullanılmaz', () => {
   const url = 'https://www.trendyol.com/atlas/m1-p-123';
@@ -326,16 +328,40 @@ test('İlk beş teklif, tekilleştirme ve sayısal öneri doğrulaması', () => 
   assert.equal(Compare.recommendation({...valid,facts:[{field:'price',value:100,scale:null}]},payload),null);
 });
 
-test('Yerel servis durumu ve API anahtarı olmadan güvenli kapanış', {timeout:6000}, async () => {
+test('Öneri fiyat ve satıcı puanını kaynaktan alır, puansız satıcıyı eksik işaretler', () => {
+  const offers = [
+    {id:'T1',price:150,productRating:{value:4.8,scale:5},reviewCount:15,sellerRating:null},
+    {id:'T2',price:159,productRating:null,reviewCount:20,sellerRating:{value:9.2,scale:10}}
+  ];
+  assert.deepEqual(buildRecommendation({id:'T2',criteria:['price']},offers),{
+    id:'T2',facts:[{field:'price',value:159,scale:null},{field:'sellerRating',value:9.2,scale:10}],missingData:true
+  });
+  assert.deepEqual(buildRecommendation({id:'T1',criteria:['sellerRating']},offers),{
+    id:'T1',facts:[{field:'price',value:150,scale:null}],missingData:true
+  });
+  assert.equal(buildRecommendation({id:'T9',criteria:['price']},offers),null);
+  assert.equal(buildRecommendation({id:'T2',criteria:['shipping']},offers),null);
+});
+
+test('LLM anahtarında kopyalanan tırnak ve görünmez karakterler düzeltilir', () => {
+  assert.equal(normalizeLlmKey(' \uFEFF“Bearer sk-\u200Btest_123”\r\n'),'sk-test_123');
+  assert.equal(normalizeLlmKey('AQ.test+/='),'AQ.test+/=');
+  for (const invalid of ['', 'sk-iki kelime', 'sk-test\r\nX-Injected: 3', 'sk-anahtarı']) {
+    assert.equal(normalizeLlmKey(invalid),null);
+  }
+});
+
+for (const apiKey of ['', 'sk-geçersiz']) test('Yerel servis geçersiz veya eksik anahtarı doğru bildirir (' + Boolean(apiKey) + ')', {timeout:6000}, async () => {
   const entry = new URL('../server/server.mjs',import.meta.url);
-  const service = fork(entry, {silent:true,env:{...process.env,OPENAI_API_KEY:'',COMPARE_TLS_KEY:'',COMPARE_TLS_CERT:''}});
+  const service = fork(entry, {silent:true,env:{...process.env,LLM_API_KEY:apiKey,OPENAI_API_KEY:'',COMPARE_PORT:'0',
+    COMPARE_TLS_KEY:'',COMPARE_TLS_CERT:'',COMPARE_EXTENSION_ORIGIN:''}});
   try {
-    await new Promise((resolve,reject) => {
+    const start = await new Promise((resolve,reject) => {
       service.once('error',reject);
       service.once('exit',code => reject(new Error('Servis kapandı: ' + code)));
       service.stdout.once('data',resolve);
     });
-    const root = 'http://127.0.0.1:8787';
+    const root = String(start).trim().split(' ').at(-1);
     const health = await fetch(root + '/health');
     assert.deepEqual(await health.json(),{configured:false});
     const common = {method:'POST',body:'[]'};
@@ -343,6 +369,9 @@ test('Yerel servis durumu ve API anahtarı olmadan güvenli kapanış', {timeout
     assert.equal(blocked.status,403);
     const unconfigured = await fetch(root + '/recommend',{...common,headers:{'Content-Type':'application/json',Origin:'chrome-extension://test'}});
     assert.equal(unconfigured.status,503);
+    const result = await unconfigured.json();
+    assert.match(result.error,apiKey ? /LLM_API_KEY geçersiz/ : /API anahtarı ayarlanmalı/);
+    assert.doesNotMatch(result.error,/sk-geçersiz/);
   } finally { service.kill(); }
 });
 
@@ -395,11 +424,12 @@ test('n11 başlık uzantılı JSON-LD ve sidebar satıcı alanları okunur', () 
   assert.equal(Sites.extract(mobile,url).sellerName,'CLASSİLETİŞİM');
   const wrongSellerUrl = url.replace('magaza=classiletisim','magaza=ornek');
   assert.equal(Sites.extract(mobile,wrongSellerUrl).sellerName,null);
-  const mainSeller = {parentElement:{querySelectorAll:()=>[
-    {getAttribute:()=>'/magaza/classiletisim',textContent:'CLASSİLETİŞİM'}]}};
+  const mainSeller = {parentElement:{querySelector:() => null,querySelectorAll:()=>[
+    {getAttribute:()=>'/magaza/classiletisim',textContent:'CLASSİLETİŞİM',nextElementSibling:{textContent:'9,2'}}]}};
   mobile.querySelector = selector => selector === '#ask-to-seller' ? mainSeller : null;
   const opened = Sites.extract(mobile,wrongSellerUrl,{cart:{}});
   assert.equal(opened.sellerName,'CLASSİLETİŞİM');
+  assert.deepEqual(opened.sellerRating,{value:9.2,scale:10});
   assert.equal(opened.price,56260);
   assert.equal(new URL(opened.productUrl).searchParams.get('magaza'),'classiletisim');
 });

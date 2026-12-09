@@ -10,11 +10,18 @@ import '../extension/sites.js';
 import '../extension/catalog-html.js';
 
 class Element {
-  constructor(tag) { this.tagName = tag; this.children = []; this.dataset = {}; }
+  constructor(tag) {
+    this.tagName = tag;
+    this.children = [];
+    this.dataset = {};
+    this.classes = new Set();
+    this.classList = {add:name => this.classes.add(name),remove:name => this.classes.delete(name)};
+  }
   addEventListener(type,callback) { this['on' + type] = callback; }
   get lastElementChild() { return this.children.at(-1); }
   querySelector(selector) { return this.children.find(node => node.className === selector.slice(1)); }
-  append(node) { this.children.push(node); }
+  append(node) { this.children.push(node); node.parentNode = this; }
+  remove() { this.parentNode.children = this.parentNode.children.filter(node => node !== this); }
   replaceChildren() { this.children = []; }
 }
 const script = readFileSync(new URL('../extension/results.js',import.meta.url),'utf8');
@@ -149,6 +156,43 @@ test('Trendyol satıcı HTML verisi eksikse açılan sayfada doğru satıcı ve 
   assert.deepEqual(prices,['247425','288915']);
 });
 
+test('İncelenen ürün ve en ucuz teklif kendi satıcı ve değerlendirme bilgilerini gösterir', async () => {
+  const key = 'comparison-aabb';
+  const reference = {title:'Atlas Klasik Bakım Şampuanı 400 ml',brand:'Atlas',category:'care',price:170,currency:'TRY',
+    sourceSite:'n11',productUrl:'https://www.n11.com/urun/atlas-123?magaza=atlas',
+    variantAttributes:{type:'sampuan',amount:'400ml',pack:'1'}};
+  const cheaper = {...reference,price:140,sourceSite:'Trendyol',productUrl:'https://www.trendyol.com/atlas/atlas-p-321?merchantId=1'};
+  const alternate = {...cheaper,price:150,sellerName:'Başka satıcı',sellerRating:{value:9.9,scale:10},
+    productUrl:cheaper.productUrl.replace('merchantId=1','merchantId=2')};
+  const nodes = view({location:{search:'?id=' + key},
+    setTimeout:callback => callback(),
+    chrome:{storage:{local:{get:async () => ({[key]:reference}),remove:async () => {}}},
+      tabs:{query:async () => [{id:1,url:cheaper.productUrl},{id:2,url:alternate.productUrl}],
+        sendMessage:async id => id === 1 ? cheaper : alternate}},
+    fetch:async input => ({ok:true,text:async () => input}),
+    parseHtml(input) {
+      const url = new URL(input);
+      const open = url.hostname === 'www.n11.com';
+      const current = open ? reference : cheaper;
+      const item = {'@type':'Product',name:current.title,brand:current.brand,url:current.productUrl,
+        offers:{price:current.price,priceCurrency:'TRY',seller:{name:open ? 'Atlas' : 'Uygun satıcı',
+          aggregateRating:{ratingValue:open ? 9.1 : 8.4,bestRating:10}}}};
+      return {querySelector:() => null,querySelectorAll:selector => {
+        if (selector === '[aria-label*="değerlendirme" i],button,a,span,[role="tab"]' && /yorumlar/.test(url.pathname)) {
+          return [{textContent:open ? '4,6 18 değerlendirme' : '4,7 22 değerlendirme'}];
+        }
+        return selector.startsWith('script') && input === current.productUrl ? [{textContent:JSON.stringify(item)}] : [];
+      }};
+    }});
+  await new Promise(resolve => setImmediate(resolve));
+  const rows = list => nodes[list].children[0].lastElementChild.children.map(part => part.textContent);
+  assert.ok(rows('#reference-offer').includes('Satıcı puanı · 9.1/10'),rows('#reference-offer').join(' | '));
+  assert.ok(rows('#reference-offer').includes('Ürün puanı · 4.6/5'));
+  assert.ok(rows('#offers').includes('Satıcı · Uygun satıcı'));
+  assert.ok(rows('#offers').includes('Satıcı puanı · 8.4/10'));
+  assert.ok(rows('#offers').includes('Değerlendirme sayısı · 22'));
+});
+
 test('Pazaryeri aramaları engellendiğinde açık eşleşen sekme fiyatı listelenir', async () => {
   const key = 'comparison-aabb';
   const reference = {title:'Atlas M1 Ayakkabı Lacivert',brand:'Atlas',model:'A38',category:'shoe',price:1700,currency:'TRY',
@@ -184,6 +228,9 @@ for (const kind of ['phone','nearby','care','general','clothing']) test(kind ===
       {sellerName:'Satıcı B',price:1080,currency:'TRY',productUrl:'https://www.hepsiburada.com/atlas-m1-p-HB987'}].slice(nearby ? 1 : 0),
     productUrl:'https://www.hepsiburada.com/atlas-m1-p-HB987',sourceSite:'Hepsiburada',
     collectedAt:new Date().toISOString(),variantAttributes:clothing ? {size:'38',color:'lacivert'} : care ? {type:'sampuan',amount:'400ml',pack:'1'} : general ? {color:'siyah',specifications:'2200w'} : {storage:'128gb',color:'siyah',ram:null}};
+  if (care) {
+    for (let i = 0; i < 5; i++) reference.sellerQuotes.push({sellerName:'Hepsiburada Satıcısı '+i,price:1101+i,currency:'TRY',productUrl:reference.productUrl});
+  }
   const fetches = [];
   let sent, tampered = false;
   const key = 'comparison-aabb';
@@ -210,7 +257,8 @@ for (const kind of ['phone','nearby','care','general','clothing']) test(kind ===
           querySelectorAll:selector => selector === 'a[href]'
             ? [{getAttribute:() => sources[url.hostname]}]
             : selector.startsWith('script') ? [{textContent:JSON.stringify(url.hostname === 'www.n11.com' ? {...payload,name:nearby ? 'Atlas Telefon M1 128 GB Beyaz' : payload.name,
-                offers:nearby || allMarkets ? {...payload.offers,price:999} : null} : payload)}] : []
+                offers:nearby || allMarkets ? {...payload.offers,price:999} : null} :
+                care && url.hostname === 'www.trendyol.com' ? {...payload,offers:{...payload.offers,price:1020}} : payload)}] : []
         };
     }
   });
@@ -223,7 +271,7 @@ for (const kind of ['phone','nearby','care','general','clothing']) test(kind ===
     const titleSearch = requests.findIndex(url => url.searchParams.get('q') === reference.title);
     const modelSearch = requests.findIndex(url => url.searchParams.get('q') === reference.mpn);
     const featureSearch = requests.findIndex(url => (care ? /400 ml 1 adet$/i : /128 gb siyah$/i).test(url.searchParams.get('q') ?? '') && url.searchParams.get('q') !== reference.title);
-    assert.equal(requests[0].searchParams.get('q'),reference.barcode);
+    assert.equal(requests.find(url => url.searchParams.has('q')).searchParams.get('q'),reference.barcode);
     assert.ok(firstDetail > 0 && firstDetail < titleSearch);
     if (!general && !clothing) assert.ok(modelSearch > 0 && featureSearch > modelSearch && featureSearch < titleSearch);
     assert.equal(requests.filter(url => url.pathname === sources[hostname]).length,1);
@@ -232,7 +280,10 @@ for (const kind of ['phone','nearby','care','general','clothing']) test(kind ===
   assert.equal(nodes['#market-reviews'],undefined);
   assert.equal(nodes['#offers'].children.length,nearby ? 4 : 5);
   const prices = nodes['#offers'].children.map(row => row.children[1].children.find(node => node.tagName === 'strong').textContent.replace(/\D/g,''));
-  assert.deepEqual(prices,allMarkets ? ['99900','105000','108000','110000','110000'] : nearby ? ['108000','110000','110000','120000'] : ['105000','108000','110000','110000','120000']);
+  const expectedPrices = care ? ['99900','102000','105000','108000','110000'] :
+    allMarkets ? ['99900','105000','108000','110000','110000'] :
+    nearby ? ['108000','110000','110000','120000'] : ['105000','108000','110000','110000','120000'];
+  assert.deepEqual(prices,expectedPrices);
   if (nearby) assert.ok(nodes['#offers'].children.every(row => row.children[1].children.every(node => !node.textContent.includes('Beyaz'))));
   const [image, information] = nodes['#offers'].children[allMarkets ? 0 : 2].children;
   if (allMarkets) assert.ok(['n11','Hepsiburada','Trendyol'].every(site => nodes['#offers'].children.some(row => row.children[1].children[0].textContent.startsWith(site))));
@@ -243,14 +294,22 @@ for (const kind of ['phone','nearby','care','general','clothing']) test(kind ===
   }
   assert.equal(nodes['#notice'].textContent,nearby ? 'Aynı varyant için 4 fiyat doğrulandı.' : '');
   if (care) {
-    assert.equal(nodes['#recommendation'].hidden,false);
-    await nodes['#recommend'].onclick();
+    assert.deepEqual(nodes['#offers'].children.slice(0,2).map(row => row.dataset.site),['n11','Trendyol']);
     assert.equal(sent.length,5);
     assert.ok(sent.every(offer => Object.hasOwn(offer,'productRating') && Object.hasOwn(offer,'sellerRating') && Object.hasOwn(offer,'reviewCount')));
-    assert.match(nodes['#recommendation-message'].textContent,/Yapay zekâ önerisi/);
+    assert.equal(nodes['#recommendation-message'].textContent,'');
+    assert.equal(nodes['#recommend'].hidden,true);
+    const picked = nodes['#offers'].children.filter(row => row.classes.has('ai-picked'));
+    assert.equal(picked.length,1);
+    assert.equal(picked[0].dataset.site,'n11');
+    assert.match(picked[0].lastElementChild.querySelector('.ai-reason').textContent,/999 TL/);
+    const badges = () => nodes['#offers'].children.map(row => row.lastElementChild.querySelector('.eyeline').querySelector('.ai-badge')).filter(Boolean);
+    assert.deepEqual(badges().map(badge => badge.textContent),['AI Önerisi']);
     tampered = true;
     await nodes['#recommend'].onclick();
     assert.match(nodes['#recommendation-message'].textContent,/doğrulanamadı/);
+    assert.equal(nodes['#recommend'].hidden,false);
+    assert.equal(badges().length,0);
   }
 });
 
@@ -308,7 +367,7 @@ for (const [category,title,variantAttributes] of [
       const merchant = url.searchParams.get('magaza');
       const product = {'@type':'Product',name:title,brand,mpn:model,sku:'HBCV0000516IP2',size:variantAttributes.size,
         offers:{'@type':'Offer',price:merchant ? 2400 : 2500,priceCurrency:'TRY'}};
-      const listing = (name,slug,price) => ({listingId:slug,merchantName:name,merchantInfo:{urlPostfix:slug},
+      const listing = (name,slug,price) => ({listingId:slug,merchantName:name,merchantInfo:{urlPostfix:slug,ratingSummary:{lifetimeRating:9.2}},
         isSalable:true,prices:[{currency:0,value:price,formattedPrice:price.toLocaleString('tr-TR')}]});
       const state = {productState:{product:{sku:product.sku,isInStock:true,merchant:{name:'Ana mağaza'},
         prices:[{currency:0,value:2500,formattedPrice:'2.500'}],listings:[listing('sportive','sportive',2400),listing('başka','baska',2399)]}}};
@@ -328,6 +387,7 @@ for (const [category,title,variantAttributes] of [
   const prices = nodes['#offers'].children.map(row => row.children[1].children.find(part => part.tagName === 'strong').textContent.replace(/\D/g,''));
   assert.ok(requests.includes(main+'?magaza=sportive'));
   assert.deepEqual(prices,['224900','250000','260000']);
+  assert.ok(nodes['#offers'].children[0].lastElementChild.children.some(part => part.textContent === 'Satıcı puanı · 9.2/10'));
 });
 
 test('Dördüncü sayfadaki on üçüncü aday daha ucuzsa ilk beşe girer', async () => {
@@ -562,4 +622,25 @@ test('n11 Elidor ilanından doğru Hepsiburada katalog ürünü bulunur', async 
   assert.equal(Compare.match(hb,{...reference,brand:'Başka marka'}),false);
   assert.equal(Compare.match(hb,{...reference,variantAttributes:{...reference.variantAttributes,pack:'2'}}),false);
   assert.equal(Sites.extract(detail,base+'pm-HBC000099999'),null);
+});
+
+test('Elidor Happycomtr ürün ve katalog adresleri tek satıcı teklifi olarak sıralanır', () => {
+  const base = 'https://www.hepsiburada.com/elidor-400-ml-';
+  const direct = base + 'p-HBCV000018QHER?magaza=Happycomtr';
+  const catalog = base + 'pm-HBC000018QHEQ?magaza=happycomtr';
+  const product = {'@type':'Product',name:'Elidor Superblend Anında Onarıcı Bakım Şampuanı 400 ml',
+    brand:'Elidor',sku:'HBCV000018QHER',url:direct.split('?')[0],offers:{price:129.9,priceCurrency:'TRY'}};
+  const state = {productState:{product:{productId:'HBC000018QHEQ',sku:product.sku,isInStock:true,
+    merchant:{name:'Happycomtr'},prices:[{value:129.9,formattedPrice:'129,90',currency:0}]}}};
+  const doc = {querySelector:selector=>selector==='script[id="reduxStore"]' ? {textContent:JSON.stringify(state)} : null,
+    querySelectorAll:selector=>selector.startsWith('script') ? [{textContent:JSON.stringify(product)}] : []};
+  const primary = Sites.extract(doc,direct);
+  const alias = Sites.extract(doc,catalog);
+  const other = {...primary,sellerName:'Başka mağaza',productUrl:direct.replace('Happycomtr','baska-magaza')};
+  assert.equal(alias.productUrl,catalog);
+  assert.equal(Compare.sameOffer(primary,alias),true);
+  assert.equal(Compare.sameOffer(primary,{...alias,verifiedCatalogSku:undefined}),false);
+  assert.equal(Compare.sameOffer(primary,{...alias,verifiedCatalogSku:'HBCV000018QHES'}),false);
+  assert.equal(Compare.sameOffer(primary,other),false);
+  assert.deepEqual(Compare.top(primary,[alias,other,primary]).map(offer=>offer.sellerName),['Happycomtr','Başka mağaza']);
 });

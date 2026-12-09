@@ -313,10 +313,15 @@ globalThis.Compare = (() => {
   }
   function offerId(offer) {
     const url = new URL(offer.productUrl);
-    const variant = Object.entries(offer.variantAttributes ?? {}).filter(([, value]) => value).sort(([a],[b]) => a.localeCompare(b));
+    const path = url.pathname.replace(/\/$/,'');
     const merchant = offer.sellerId ?? url.searchParams.get('merchantId') ?? url.searchParams.get('magaza');
-    return JSON.stringify([offer.sourceSite, url.pathname.replace(/\/$/,''), variant,
-      merchant ? clean(merchant) : clean(offer.sellerName), offer.sourceOfferId ?? null]);
+    const seller = clean(merchant || offer.sellerName);
+    const sku = offer.sourceSite === 'Hepsiburada' && seller
+      ? path.match(/-p-([a-z0-9]+)$/i)?.[1] ?? (/-pm-[a-z0-9]+$/i.test(path) ? offer.verifiedCatalogSku : null)
+      : null;
+    const variant = Object.entries(offer.variantAttributes ?? {}).filter(([, value]) => value).sort(([a],[b]) => a.localeCompare(b));
+    return JSON.stringify([offer.sourceSite, sku ? 'sku:' + sku.toLowerCase() : path, variant,
+      seller, offer.sourceOfferId ?? null]);
   }
   function sameOffer(a,b) {
     if (!a.productUrl || !b.productUrl) return false;
@@ -325,7 +330,7 @@ globalThis.Compare = (() => {
     const left = JSON.parse(offerId(a)), right = JSON.parse(offerId(b));
     const merchant = item => item.sellerId ?? new URL(item.productUrl).searchParams.get('merchantId') ?? new URL(item.productUrl).searchParams.get('magaza');
     if ((a.sourceOfferId && b.sourceOfferId && a.sourceOfferId !== b.sourceOfferId) ||
-        (merchant(a) && merchant(b) && merchant(a) !== merchant(b))) return false;
+        (merchant(a) && merchant(b) && clean(merchant(a)) !== clean(merchant(b)))) return false;
     return left.slice(0,3).every((value,index) => JSON.stringify(value) === JSON.stringify(right[index]));
   }
   function classify(reference,offer) {

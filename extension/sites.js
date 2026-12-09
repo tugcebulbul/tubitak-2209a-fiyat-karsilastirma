@@ -120,12 +120,18 @@ globalThis.Sites = (() => {
         const slug = address.origin === url.origin && /^\/magaza\/([\w-]+)\/?$/i.exec(address.pathname)?.[1];
         const name = link.textContent.trim();
         const key = value => Compare.clean(value).replace(/ /g,'');
-        if (slug && name && key(slug) === key(name)) stores.set(slug,name);
+        if (slug && name && key(slug) === key(name)) {
+          const site = siteOf(url);
+          const badge = link.nextElementSibling?.textContent.trim();
+          const knownScore = text(group,site.sellerScore);
+          const score = sellerScoreFromText(knownScore ?? (/^(?:10|[0-9][.,]\d{1,2})$/.test(badge ?? '') ? badge : null),site);
+          const previous = stores.get(slug);
+          stores.set(slug,{slug,name,score:previous?.score ?? score});
+        }
       }
       if (stores.size > 1) return null;
       if (stores.size === 1) {
-        const [[slug,name]] = stores;
-        return {slug,name};
+        return stores.values().next().value;
       }
     }
     return null;
@@ -632,7 +638,7 @@ globalThis.Sites = (() => {
       return {price:current.value,rawPrice:current.formattedPrice,sellerName:seller.name,
         selectedSize:selectedSize?.name ?? null,
         publicCartPrice:typeof cartPrice === 'number' && Compare.price(cartPrice) && cartPrice < current.value ? cartPrice : null,
-        sellerRating:rating(seller.lifetimeRating,10),quotes};
+        sellerRating:rating(seller.ratingSummary?.lifetimeRating ?? seller.lifetimeRating,10),quotes};
     } catch { return null; }
   }
   function technicalAttributes(doc, product, variant) {
@@ -740,6 +746,7 @@ globalThis.Sites = (() => {
     }
     const record = {sourceSite:site.name, productUrl:sourceUrl.href,
       collectedAt:new Date().toISOString(), fieldSource};
+    if (hbCatalogSku && targetUrl === url) record.verifiedCatalogSku = hbCatalogSku;
     function set(key, structured, visible = null, visibleSource = 'DOM') {
       record[key] = structured ?? visible;
       if (record[key] != null) fieldSource[key] = structured != null ? 'JSON-LD' : visibleSource;
@@ -892,7 +899,10 @@ globalThis.Sites = (() => {
     const shownScore = sellerScoreFromText(text(purchaseDoc,site.sellerScore),site);
     const sameSeller = record.sellerName && Compare.clean(record.sellerName) === Compare.clean(structuredSeller);
     const linkedScore = merchant && Compare.clean(merchant.name) === Compare.clean(record.sellerName) ? merchant.score : null;
-    const visibleScore = openPurchase?.sellerRating ?? linkedScore ??
+    const n11Score = n11Store?.name === record.sellerName ? n11Store?.score : null;
+    const embeddedScore = embeddedPurchase?.sellerName && Compare.clean(embeddedPurchase.sellerName) === Compare.clean(record.sellerName)
+      ? embeddedPurchase.sellerRating : null;
+    const visibleScore = n11Score ?? openPurchase?.sellerRating ?? linkedScore ?? embeddedScore ??
       (!openPurchase && !merchant && boundSeller && (!structuredSeller || sameSeller) ? shownScore : null);
     set('sellerRating', visibleScore ? null : sameSeller ? rating(seller?.ratingValue,seller?.bestRating) : null, visibleScore);
     const image = Array.isArray(p.image) ? p.image[0] : p.image;

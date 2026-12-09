@@ -69,6 +69,32 @@ function link(parent, url, label) {
   return a;
 }
 const rating = score => score ? score.value + '/' + score.scale : 'Bilgi mevcut değil';
+const productDetails = ['productRating','reviewCount','imageUrl'];
+const sellerDetails = ['sellerName','sellerRating'];
+function fillMissingDetails(target, source, fields, sourcePage = source.productUrl) {
+  for (const field of fields) {
+    if (target[field] != null || source[field] == null) continue;
+    target[field] = source[field];
+    target.fieldSource ??= {};
+    target.fieldSource[field] = source.fieldSource?.[field] ?? sourcePage;
+  }
+}
+function offerDetails(offer) {
+  const display = {...offer,fieldSource:{...offer.fieldSource}};
+  const url = new URL(offer.productUrl);
+  for (const source of offers) {
+    if (source === offer || source.sourceSite !== offer.sourceSite) continue;
+    const sameOffer = Compare.sameOffer(offer,source);
+    if (sameOffer || (Sites.sameProductPage(url,new URL(source.productUrl)) && Compare.match(offer,source))) {
+      fillMissingDetails(display,source,productDetails);
+    }
+    if (source.offerSellerVerified !== false && sameOffer &&
+        (!offer.sellerName || Compare.clean(offer.sellerName) === Compare.clean(source.sellerName))) {
+      fillMissingDetails(display,source,sellerDetails);
+    }
+  }
+  return display;
+}
 function validProductLink(record) {
   try {
     const url = new URL(record.productUrl);
@@ -114,13 +140,13 @@ function addRecord(record, discovery = 'Mağaza araması', sourcePage = record.p
 function renderReference() {
   const list = $('#reference-offer');
   list.replaceChildren();
-  renderCard(list, {...reference, isReference:true});
+  renderCard(list, {...offerDetails(reference), isReference:true});
 }
 function render(final = false) {
   if (comparisonFinished && !final) return recommendationShortlist.length;
   if (final) renderReference();
   const selected = Compare.supportsComparison(reference) && Compare.hasRequiredVariant(reference)
-    ? Compare.top(reference,offers) : [];
+    ? Compare.top(reference,offers).map(offerDetails) : [];
   recommendationShortlist = selected;
   const list = $('#offers');
   list.replaceChildren();
@@ -238,26 +264,35 @@ async function getDoc(url, deadline = Infinity) {
   return doc;
 }
 const delay = () => new Promise(resolve => setTimeout(resolve, 150));
-async function completeReview(site, deadline) {
-  const matches = offers.filter(offer => offer.sourceSite === site.name && (offer === reference || Compare.match(reference,offer)));
-  if (matches.some(offer => offer.productRating && offer.reviewCount != null)) return;
-  const record = matches.find(offer => offer.productRating || offer.reviewCount != null) ?? matches[0];
-  if (!record) return;
+async function completeReview(record, deadline) {
+  if (!record || Date.now() >= deadline) return;
+  const current = offerDetails(record);
+  if (current.productRating && current.reviewCount != null) return;
   const page = Sites.reviewPage(record);
   if (!page) return;
   try {
-    await delay();
     const review = Sites.reviewStats(await getDoc(page,deadline));
     if (comparisonFinished || Date.now() >= deadline) return;
-    for (const key of ['productRating','reviewCount']) {
-      if (record[key] == null && review[key] != null) {
-        record[key] = review[key];
-        if (key === 'productRating') record.ratingScale = review[key].scale;
-        record.fieldSource ??= {};
-        record.fieldSource[key] = page;
-      }
-    }
+    fillMissingDetails(record,review,['productRating','reviewCount'],page);
+    if (record.productRating) record.ratingScale = record.productRating.scale;
   } catch { /* review page can be unavailable */ }
+}
+async function completeCard(record, deadline) {
+  if (!record || Date.now() >= deadline) return;
+  const displayed = offerDetails(record);
+  const refresh = displayed.sellerName && displayed.sellerRating ? null : (async () => {
+    try {
+      const doc = await getDoc(record.productUrl,deadline);
+      const detail = extractFetched(doc,record.productUrl,{reference,expectedSeller:record.sellerName});
+      if (!detail || comparisonFinished || !Compare.match(record,detail)) return;
+      fillMissingDetails(record,detail,productDetails);
+      const sameSeller = record.sellerName
+        ? Compare.clean(record.sellerName) === Compare.clean(detail.sellerName)
+        : detail.productUrl === record.productUrl && record.price === detail.price;
+      if (sameSeller && detail.offerSellerVerified !== false) fillMissingDetails(record,detail,sellerDetails);
+    } catch { /* the public product page can be unavailable */ }
+  })();
+  await Promise.all([refresh,completeReview(record,deadline)]);
 }
 function featureQuery(product, title, model) {
   const variant = product.variantAttributes ?? {};
@@ -481,6 +516,7 @@ async function verifySellerPrices(site, deadline, singleBatch = false) {
           audit.errors.push({url:quote.productUrl,error:'Satıcı sayfasında güncel fiyat veya varyant doğrulanamadı'});
           return;
         }
+        fillMissingDetails(record,quote,['sellerRating'],quote.productUrl);
         addRecord({...record,sellerQuotes:[],sellerLinks:[]},'Satıcı sayfası',quote.productUrl);
       } catch (error) {
         blocked ||= /HTTP 429/.test(String(error));
@@ -507,7 +543,8 @@ async function readOpenListings() {
         if (!site?.product.test(url.pathname)) return;
         const offer = await api.tabs.sendMessage(tab.id,{type:'readProduct'},{frameId:0});
         if (!offer || offer.sourceSite !== site.name || (!Compare.match(reference,offer) && !Compare.possibleMatch(reference,offer))) return;
-        if (offer.productUrl === reference.productUrl && Compare.clean(offer.sellerName) === Compare.clean(reference.sellerName)) return;
+        if (offer.productUrl === reference.productUrl && Compare.clean(offer.sellerName) === Compare.clean(reference.sellerName) &&
+            ![...productDetails,...sellerDetails].some(field => reference[field] == null && offer[field] != null)) return;
         addRecord({...offer,visibleTab:true},'Açık sekme');
         render();
       } catch { /* tab may have navigated or may need a refresh */ }
@@ -581,11 +618,14 @@ async function start() {
     const timeout = new Promise(resolve => signal.addEventListener('abort',resolve,{once:true}));
     const scan = async () => {
       await Promise.allSettled([...Sites.all.map(site => search(site,query.slice(0,140),deadline)),
-        readOpenListings(), readAuthorizedCatalog(deadline)]);
+        readOpenListings(), readAuthorizedCatalog(deadline), completeCard(reference,deadline)]);
       if (Date.now() >= deadline) return;
       await Promise.allSettled(Sites.all.map(async site => {
         await verifySellerPrices(site,deadline);
-        if (Date.now() < deadline && marketStatus.get(site.name) !== 'Veri erişimi sınırlı') await completeReview(site,deadline);
+        if (marketStatus.get(site.name) === 'Veri erişimi sınırlı') return;
+        const [cheapest] = Compare.top(reference,offers.filter(offer => offer.sourceSite === site.name),1);
+        const record = cheapest && offers.find(offer => Compare.sameOffer(offer,cheapest) && offer.price === cheapest.price);
+        if (record !== reference) await completeCard(record,deadline);
       }));
     };
     await Promise.race([scan(),timeout]);
@@ -598,7 +638,7 @@ async function start() {
       showMarkets(true);
     }
     const total = render(true);
-    if (total > 1 && $('#recommendation')) $('#recommendation').hidden = false;
+    if (total > 1) void runRecommendation();
     const unavailable = Sites.all.filter(site => ['Süre doldu','Veri erişimi sınırlı','Bazı sayfalar okunamadı','Ağ veya veri hatası'].includes(marketStatus.get(site.name)));
     const searchNote = unavailable.length ? ' ' + unavailable.map(({name}) => {
       const count = searchRuns.get(name)?.detailsRead ?? 0;
@@ -612,38 +652,52 @@ async function start() {
       'Aynı ürün ve varyant için fiyatı doğrulanan teklif bulunamadı.') + searchNote);
 }
 const recommendButton = $('#recommend');
-if (recommendButton?.addEventListener) recommendButton.addEventListener('click',async () => {
-  if (!recommendationShortlist.length || recommendButton.disabled) return;
+async function runRecommendation() {
+  if (recommendationShortlist.length < 2 || recommendButton.disabled) return;
   const message = $('#recommendation-message');
   const payload = Compare.recommendationPayload(recommendationShortlist);
   recommendButton.disabled = true;
-  for (const row of $('#offers').children) row.lastElementChild?.querySelector('.recommendation-badge')?.remove?.();
-  message.textContent = 'Teklifler değerlendiriliyor…';
+  recommendButton.hidden = true;
+  for (const row of $('#offers').children) {
+    row.classList?.remove?.('ai-picked');
+    row.lastElementChild?.querySelector('.eyeline')?.querySelector('.ai-badge')?.remove();
+    row.lastElementChild?.querySelector('.ai-reason')?.remove();
+  }
+  message.textContent = 'Teklifler yapay zekâ ile değerlendiriliyor…';
   try {
     const response = await fetch('https://127.0.0.1:8787/recommend',{
-      method:'POST',credentials:'omit',redirect:'error',signal:AbortSignal.timeout(25000),
+      method:'POST',credentials:'omit',redirect:'error',signal:AbortSignal.timeout(32000),
       headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)
     });
-    if (response.status === 503) { message.textContent = 'Öneri API anahtarı yapılandırılmamış.'; audit.recommendation = 'API yapılandırması eksik'; return; }
-    if (!response.ok) throw new Error('Öneri servisi kullanılamıyor.');
+    if (!response.ok) {
+      const err = await response.json().catch(() => null);
+      audit.recommendation = 'Öneri servisi HTTP ' + response.status;
+      message.textContent = err?.error ?? 'Öneri alınamadı (HTTP ' + response.status + ').';
+      return;
+    }
     const result = Compare.recommendation(await response.json(),payload);
     audit.recommendation = result ? "Doğrulandı" : "Reddedildi";
     if (!result) {
       message.textContent = 'Öneri kaynak tekliflerle doğrulanamadı.';
       return;
     }
-    const offer = recommendationShortlist.find(item => item.id === result.id);
-    message.textContent = 'Yapay zekâ önerisi · ' + offer.sourceSite + ' · ' + result.detail +
-      (result.missing.length ? ' · Eksik bilgiler ' + result.missing.join(', ') : '');
     for (const row of $('#offers').children) {
-      if (row.dataset.offerId === result.id) add(row.lastElementChild,'p','Yapay zekâ önerisi','recommendation-badge');
+      if (row.dataset.offerId === result.id) {
+        const body = row.lastElementChild;
+        row.classList?.add?.('ai-picked');
+        add(body.querySelector('.eyeline'),'span','AI Önerisi','ai-badge');
+        add(body,'p',result.detail + (result.missing.length ? '. Eksik bilgiler: ' + result.missing.join(', ') : ''),'ai-reason');
+      }
     }
+    message.textContent = '';
   } catch {
     audit.recommendation = "Servis hatası";
     message.textContent = 'Öneri servisine erişilemedi. Güvenilen yerel HTTPS sertifikasını ve servis ayarlarını kontrol edin.';
   } finally {
     recommendButton.disabled = false;
+    recommendButton.hidden = !message.textContent;
     if ($('#diagnostics')?.open) $('#diagnostics-data').textContent = JSON.stringify(diagnostics(),null,2);
   }
-});
+}
+if (recommendButton) recommendButton.onclick = runRecommendation;
 start().catch(() => status('Karşılaştırma başlatılamadı.'));

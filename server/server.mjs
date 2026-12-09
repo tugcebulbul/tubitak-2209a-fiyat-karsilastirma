@@ -1,8 +1,29 @@
 import { createServer as http } from 'node:http';
-import { createServer as https } from 'node:https';
+import { createServer as https, request as httpsRequest } from 'node:https';
 import { readFileSync } from 'node:fs';
-import '../extension/core.js';
+import { setDefaultResultOrder } from 'node:dns';
 import {searchAuthorized} from './catalog.mjs';
+import {normalizeLlmKey} from './llm-key.mjs';
+import {buildRecommendation, recommendationSchema} from './llm-recommendation.mjs';
+
+setDefaultResultOrder('ipv4first');
+
+function postJson(endpoint, bearer, payload, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    const body = JSON.stringify(payload);
+    const url = new URL(endpoint);
+    const req = httpsRequest(url, {
+      method:'POST', family:4, signal:AbortSignal.timeout(timeoutMs),
+      headers:{Authorization:'Bearer ' + bearer,'Content-Type':'application/json','Content-Length':Buffer.byteLength(body)}
+    }, res => {
+      const chunks = [];
+      res.on('data', chunk => chunks.push(chunk));
+      res.on('end', () => resolve({ok:res.statusCode >= 200 && res.statusCode < 300, status:res.statusCode, text:Buffer.concat(chunks).toString('utf8')}));
+    });
+    req.on('error', reject);
+    req.end(body);
+  });
+}
 
 const allowed = ['id', 'price', 'currency', 'productRating', 'sellerRating', 'reviewCount'];
 const positive = value => typeof value === 'number' && Number.isFinite(value) && value > 0;
@@ -14,21 +35,16 @@ const validOffers = offers => Array.isArray(offers) && offers.length >= 1 && off
     positive(offer.price) && (!i || offer.price >= offers[i-1].price) &&
     rating(offer.productRating) && rating(offer.sellerRating) &&
     (offer.reviewCount === null || (Number.isSafeInteger(offer.reviewCount) && offer.reviewCount >= 0)));
-const schema = {
-  type:'object', additionalProperties:false, required:['id','facts','missingData'],
-  properties:{
-    id:{type:'string'},
-    facts:{type:'array',items:{type:'object',additionalProperties:false,required:['field','value','scale'],properties:{
-      field:{type:'string',enum:Compare.reasons},value:{type:'number'},scale:{type:['number','null']}
-    }}},
-    missingData:{type:'boolean'}
-  }
-};
-const apiKey = process.env.LLM_API_KEY || process.env.OPENAI_API_KEY || '';
-const isGeminiKey = /^AIza/i.test(apiKey);
+const apiKeyVariable = process.env.LLM_API_KEY?.trim() ? 'LLM_API_KEY' : 'OPENAI_API_KEY';
+const rawApiKey = process.env[apiKeyVariable];
+const apiKey = normalizeLlmKey(rawApiKey);
+const apiKeyError = rawApiKey?.trim()
+  ? apiKeyVariable + ' geçersiz. Sağlayıcıdan kopyaladığınız API anahtarını boşluksuz tek satır olarak ayarlayıp servisi yeniden başlatın.'
+  : 'API anahtarı ayarlanmalı. LLM_API_KEY veya OPENAI_API_KEY değişkenini ayarlayıp servisi başlatın.';
+const isGeminiKey = /^(AIza|AQ\.)/i.test(apiKey);
 const llmEndpoint = process.env.OPENAI_BASE_URL ||
   (isGeminiKey ? 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions' : 'https://api.openai.com/v1/chat/completions');
-const llmModel = process.env.LLM_MODEL || process.env.OPENAI_MODEL || (isGeminiKey ? 'gemini-2.5-flash' : 'gpt-4.1-mini');
+const llmModel = process.env.LLM_MODEL || process.env.OPENAI_MODEL || (isGeminiKey ? 'gemini-3.5-flash-lite' : 'gpt-4.1-mini');
 let busy = false, lastRequest = 0;
 async function handler(req, res) {
   const origin = req.headers.origin ?? '';
@@ -68,7 +84,7 @@ async function handler(req, res) {
     } catch { if (!res.headersSent) send(502,{error:'Yetkili katalog okunamadı.'}); }
     return;
   }
-  if (!apiKey) { send(503, {error:'API anahtarı ayarlanmalı.'}); return; }
+  if (!apiKey) { send(503, {error:apiKeyError}); return; }
   if (busy || Date.now() - lastRequest < 2000) { send(429, {error:'Biraz sonra yeniden deneyin.'}); return; }
   busy = true;
   try {
@@ -82,24 +98,36 @@ async function handler(req, res) {
     try { offers = JSON.parse(body); } catch { send(400, {error:'Geçersiz JSON.'}); return; }
     if (!validOffers(offers)) { send(400, {error:'Teklif şeması geçersiz.'}); return; }
     lastRequest = Date.now();
-    const response = await fetch(llmEndpoint, {
-      method:'POST', signal:AbortSignal.timeout(20000),
-      headers:{Authorization:'Bearer ' + apiKey,'Content-Type':'application/json'},
-      body:JSON.stringify({
-        model:llmModel,
-        messages:[
-          {role:'system',content:'Aynı ürünün doğrulanmış tekliflerinden birini seç. Fiyatı, ölçeğe oranlanmış ürün ve satıcı puanlarını ve değerlendirme sayısını birlikte değerlendir. Eksik puanı sıfır varsayma. Benzer göstergelerde düşük fiyatı seç. Gerekçe olarak seçimde kullandığın en çok dört alanın seçilen kayıttaki tam değerlerini ver. Puanlarda özgün ölçeği, diğer alanlarda null kullan. Seçilen teklifte herhangi bir gerekçe alanı null ise missingData true olmalı. Bilgi uydurma.'},
-          {role:'user',content:JSON.stringify(offers)}
-        ],
-        response_format:{type:'json_schema',json_schema:{name:'offer_recommendation',strict:true,schema}}
-      })
-    });
-    if (!response.ok) { send(502, {error:'Model servisi yanıt veremedi.'}); return; }
-    const data = await response.json();
-    const output = JSON.parse(data.choices?.[0]?.message?.content ?? 'null');
-    if (!Compare.recommendation(output, offers)) { send(422, {error:'Gerekçe doğrulanamadı.'}); return; }
+    const response = await postJson(llmEndpoint, apiKey, {
+      model:llmModel,
+      messages:[
+        {role:'system',content:'Aynı ürünün doğrulanmış tekliflerinden fiyat ve satıcı puanı dengesi en uygun olanı seç. Satıcı puanlarını kendi ölçeklerine bölerek karşılaştır. Satıcı puanları yakınsa daha ucuz teklifi seç, fiyatlar yakınsa daha yüksek satıcı puanını tercih et. Ürün puanı ve değerlendirme sayısı ikincil ölçütlerdir. Eksik puanı sıfır varsayma. Tüm satıcı puanları eksikse en düşük fiyatı tercih et. Seçilen teklifin kimliğini id, seçimde kullandığın mevcut alan adlarını criteria olarak döndür.'},
+        {role:'user',content:JSON.stringify(offers)}
+      ],
+      response_format:{type:'json_schema',json_schema:{name:'offer_recommendation',strict:true,schema:recommendationSchema}}
+    }, 28000);
+    if (!response.ok) {
+      console.error('LLM HTTP hatası:', response.status);
+      const error = [401,403].includes(response.status)
+        ? 'Model sağlayıcısı API anahtarını veya erişim yetkisini kabul etmedi. Anahtarı ve model erişimini kontrol edin.'
+        : response.status === 404
+          ? `Model veya API adresi bulunamadı (HTTP 404). LLM_MODEL ayarı: ${llmModel}.`
+          : `Model servisi yanıt veremedi (HTTP ${response.status}).`;
+      send(502, {error});
+      return;
+    }
+    const data = JSON.parse(response.text);
+    const rawContent = String(data.choices?.[0]?.message?.content ?? 'null').trim().replace(/^```(?:json)?\s*|\s*```$/gi, '');
+    const output = buildRecommendation(JSON.parse(rawContent),offers);
+    if (!output) {
+      send(422, {error:'Modelin seçtiği teklif veya gerekçe alanları doğrulanamadı.'});
+      return;
+    }
     send(200, output);
-  } catch { if (!res.headersSent) send(502, {error:'Öneri tamamlanamadı.'}); }
+  } catch (error) {
+    console.error('Öneri hatası:', error?.code ?? error?.name);
+    if (!res.headersSent) send(502, {error:'Model yanıtı alınamadı veya okunamadı.'});
+  }
   finally { busy = false; }
 }
 const {COMPARE_TLS_KEY:key, COMPARE_TLS_CERT:cert, COMPARE_EXTENSION_ORIGIN:trustedOrigin} = process.env;
@@ -112,4 +140,6 @@ if (key && !/^(chrome|moz)-extension:\/\/[a-z0-9-]+$/i.test(trustedOrigin ?? '')
 if (Boolean(key) !== Boolean(cert)) throw new Error('TLS sertifikası ve anahtarı birlikte ayarlanmalı.');
 const server = key ? https({key:readFileSync(key),cert:readFileSync(cert)},handler) : http(handler);
 server.requestTimeout = 30000;
-server.listen(8787,'127.0.0.1', () => console.log('Öneri servisi ' + (key ? 'https' : 'http') + '://127.0.0.1:8787'));
+const port = Number(process.env.COMPARE_PORT ?? 8787);
+server.listen(port,'127.0.0.1', () => console.log('Öneri servisi ' + (key ? 'https' : 'http') +
+  '://127.0.0.1:' + server.address().port));

@@ -142,13 +142,13 @@ aside {
   box-shadow: 0 4px 12px rgba(15, 23, 42, 0.07);
 }
 
-#offers .card:first-child {
+#offers .card.ai-picked {
   border-color: #16a34a;
+  outline: 1px solid #16a34a;
   box-shadow: 0 2px 10px rgba(22, 163, 74, 0.12);
 }
 
-#offers .card:first-child .eyeline:first-child::after {
-  content: "En Uygun";
+.ai-badge {
   display: inline-block;
   margin-left: 6px;
   padding: 1px 7px;
@@ -159,7 +159,7 @@ aside {
   font-weight: 700;
 }
 
-#offers .card:first-child .price {
+#offers .card.ai-picked .price {
   color: #15803d;
 }
 
@@ -330,35 +330,11 @@ button:disabled {
   font-size: 0.82rem;
 }
 
-.recommendation-box {
-  background: #ffffff;
-  border: 1px solid #bfdbfe;
-  border-radius: 12px;
-  padding: 11px 12px;
-}
-
-.recommendation-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.recommendation-head h2 {
-  margin: 0;
-  color: #1e40af;
-}
-
-.recommendation-badge {
-  display: inline-block;
-  margin-top: 6px;
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: #dbeafe;
-  color: #1e40af;
-  font-size: 0.75rem;
-  font-weight: 700;
+.ai-reason {
+  margin: 8px 0 0;
+  font-size: 0.82rem;
+  line-height: 1.4;
+  color: #166534;
 }
 
 #recommendation-message {

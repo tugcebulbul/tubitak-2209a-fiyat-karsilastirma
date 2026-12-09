@@ -1,5 +1,12 @@
 # Prototip doğrulama sonuçları
 
+## Sürüm 2.1.6, 9 Aralık 2026
+
+- 82 otomatik test geçti. Firefox paketi yeniden oluşturuldu ve eklentinin manifest ile HTML dosyalarında başvurulan varlıklar kontrol edildi.
+- 90 sentetik ürün çiftinde çok ölçütlü yöntemin doğruluğu %93,33, kesinliği %100, duyarlılığı %86,67 ve F1-skoru %92,86 olarak ölçüldü.
+- Yerel HTTPS servisinden Gemini'ye yapılan tek kontrollü çağrı HTTP 200 döndürdü. Model, 1.000 TL ve 6/10 satıcı puanına sahip teklif yerine 1.030 TL ve 9,5/10 puanlı teklifi seçti. Önerinin fiyatı ve satıcı puanı kaynak kayıtla eşleşti.
+- Bu kayıttaki web mağazası senaryoları otomatik test verileriyle çalıştırıldı. Güncel mağaza kapsamı ve tarayıcılar arası canlı uyumluluk ayrı saha testleri gerektirir.
+
 ## Sürüm 2.0.2
 
 - Chrome test sayfalarında bordo 42 beden abiyenin 2.473,56 TL ana fiyatı ile Hepsiburada tekli şampuanın 93,04 TL ana fiyatı kontrol edildi. Testler yerel HTML kullandı.
