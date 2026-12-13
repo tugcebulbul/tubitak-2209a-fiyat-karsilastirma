@@ -131,7 +131,9 @@ async function handler(req, res) {
   finally { busy = false; }
 }
 const {COMPARE_TLS_KEY:key, COMPARE_TLS_CERT:cert, COMPARE_EXTENSION_ORIGIN:trustedOrigin} = process.env;
-if (apiKey && (!key || !cert)) {
+const hosted = process.env.COMPARE_HOSTED === '1';
+if (hosted && !apiKey) throw new Error(apiKeyError);
+if (apiKey && !hosted && (!key || !cert)) {
   throw new Error('Canlı öneri servisi için TLS sertifikası ve anahtarı gerekli.');
 }
 if (key && !/^(chrome|moz)-extension:\/\/[a-z0-9-]+$/i.test(trustedOrigin ?? '')) {
@@ -140,6 +142,7 @@ if (key && !/^(chrome|moz)-extension:\/\/[a-z0-9-]+$/i.test(trustedOrigin ?? '')
 if (Boolean(key) !== Boolean(cert)) throw new Error('TLS sertifikası ve anahtarı birlikte ayarlanmalı.');
 const server = key ? https({key:readFileSync(key),cert:readFileSync(cert)},handler) : http(handler);
 server.requestTimeout = 30000;
-const port = Number(process.env.COMPARE_PORT ?? 8787);
-server.listen(port,'127.0.0.1', () => console.log('Öneri servisi ' + (key ? 'https' : 'http') +
-  '://127.0.0.1:' + server.address().port));
+const port = Number(process.env.PORT ?? process.env.COMPARE_PORT ?? 8787);
+const host = hosted ? '0.0.0.0' : '127.0.0.1';
+server.listen(port,host, () => console.log('Öneri servisi ' + (key ? 'https' : 'http') +
+  '://' + host + ':' + server.address().port));
