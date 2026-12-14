@@ -1,119 +1,78 @@
-# Fiyatları Karşılaştır — TÜBİTAK 2209-A Tarayıcı Eklentisi
+# Fiyatları Karşılaştır
 
-**Fiyatları Karşılaştır**, e-ticaret platformlarında (**Trendyol**, **Hepsiburada**, **n11**) aynı ürün ve varyantlara ait güncel teklifleri doğrulayarak karşılaştıran, ürün ve satıcı değerlendirme puanlarını ayrı alanlarda sunan ve isteğe bağlı yerel yapay zekâ öneri servisi içeren **TÜBİTAK 2209-A** araştırma projesi tarayıcı eklentisi prototipidir.
+Trendyol, Hepsiburada ve n11’de aynı ürün varyantının fiyatlarını karşılaştıran TÜBİTAK 2209-A tarayıcı eklentisi prototipi. Doğrulanan teklifler fiyat sırasına göre listelenir. Ürün puanı, satıcı puanı ve değerlendirme sayısı ayrı gösterilir.
 
-- **Araştırmacılar:** Tuğçe Bülbül, Şulenur Koca
-- **Danışman:** Öğr. Gör. Dr. Fatma Neda Topuz
-- **Kurum:** Osmaniye Korkut Ata Üniversitesi, Bilgisayar Mühendisliği Bölümü
+- **Araştırmacılar** · Tuğçe Bülbül, Şulenur Koca
+- **Danışman** · Öğr. Gör. Dr. Fatma Neda Topuz
+- **Kurum** · Osmaniye Korkut Ata Üniversitesi, Bilgisayar Mühendisliği Bölümü
 
----
+## Kurulum
 
-## Temel Özellikler
+Depoyu GitHub’daki **Code → Download ZIP** seçeneğiyle indirip çıkarın veya aşağıdaki komutla klonlayın.
 
-- **Sayfa İçi Entegrasyon:** Ürün detay sayfasında `MutationObserver` ve Shadow DOM izolasyonu ile **Sepete Ekle** düğmesinin yanında **Fiyatları Karşılaştır** düğmesi ve sağ tarafta kayan karşılaştırma paneli açılır.
-- **Standart Veri Çıkarımı:** JSON-LD (`Schema.org/Product` / `Offer`) ve mağazaya özel DOM seçicileri üzerinden ürün adı, marka, model, barkod (`GTIN`/`EAN`), fiyat, para birimi, ürün puanı, değerlendirme sayısı ve satıcı puanı ortak JSON yapısına dönüştürülür.
-- **Çok Ölçütlü Ürün ve Varyant Eşleştirme:**
-  - Öncelikle barkod (`GTIN`) ve üretici model kodu (`MPN`) kontrol edilir.
-  - Bu alanlar yoksa marka, Levenshtein/Jaccard metin benzerliği ve kategoriye özgü zorunlu varyant kuralları (telefonlarda depolama/RAM/renk, ayakkabılarda numara/renk, giyimde beden/renk, kişisel bakımda hacim/paket adedi/ürün tipi) birlikte değerlendirilir.
-- **Doğrulanmış Fiyat Sıralaması:** Yalnızca aynı ürün ve varyanta ait, güncel TL fiyatı doğrulanan en düşük fiyatlı ilk **5 teklif** sıralanır. Eksik puanlar tahmin edilmez, **Bilgi mevcut değil** olarak belirtilir.
-- **Yapay Zekâ Önerisi:** En az iki teklif doğrulandığında Gemini veya OpenAI fiyat ve satıcı puanını değerlendirir. Gerekçe doğrulanmış teklif bilgilerinden oluşturulur.
+```sh
+git clone https://github.com/tugcebulbul/tubitak-2209a-fiyat-karsilastirma.git
+```
 
----
-
-## Kurulum ve Kullanım
-
-### Google Chrome, Microsoft Edge, Brave ve Opera (Chromium)
-
-1. Depoyu klonlayın veya ZIP olarak indirin:
-   ```bash
-   git clone https://github.com/tugcebulbul/tubitak-2209a-fiyat-karsilastirma.git
-   ```
-2. Tarayıcıda `chrome://extensions` (veya ilgili tarayıcının eklenti yönetimi) sayfasını açın.
-3. **Geliştirici modu**nu etkinleştirin ve **Paketlenmemiş öğe yükle** seçeneğiyle proje içindeki `extension/` klasörünü seçin.
-4. Trendyol, Hepsiburada veya n11 üzerinde bir ürün sayfası açın (eklenti yeni yüklendiyse sayfayı yenileyin) ve **Fiyatları Karşılaştır** düğmesine veya araç çubuğundaki eklenti simgesine tıklayın.
-
-### Mozilla Firefox
-
-1. Kaynak dosyalarında değişiklik yaptıysanız proje kökünde Firefox paketini güncelleyin:
-   ```bash
-   node research/build.mjs
-   ```
-2. Firefox'ta `about:debugging#/runtime/this-firefox` adresini açın.
-3. **Geçici Eklenti Yükle (Load Temporary Add-on)** ile `build/firefox/manifest.json` dosyasını seçin.
-
----
-
-## Yapay Zekâ Önerisinin Yayınlanması
-
-Kullanıcının yalnızca eklentiyi kurması için proje yöneticisi öneri servisini HTTPS sağlayan bir Node.js barındırma ortamında çalıştırır. Sunucuda `COMPARE_HOSTED=1`, `LLM_API_KEY` ve sağlayıcıya uygun `LLM_MODEL` ayarlanır. Başlatma komutu `npm run start:server` olur. Sunucu, barındırma ortamının `PORT` değişkenini kullanır.
-
-Yayın paketi oluşturulurken `COMPARE_RECOMMENDATION_ORIGIN` değişkenine servis kökeni yazılır. `npm run build:chromium` ve `npm run build:firefox` komutları, servis adresini ve gerekli erişim iznini ilgili pakete ekler. API anahtarı sunucunun ortam değişkeninde saklanır. Kullanıcı, hazırlanan tarayıcı paketini kurduğunda en az iki teklif doğrulanırsa model otomatik çağrılır.
-
-### Yerel geliştirme
-
-Gemini veya OpenAI ile araştırma testi yapmak için yerel HTTPS servisi kullanılabilir. Servis Node.js 22 veya üzerini gerektirir.
-
-1. `127.0.0.1` için tarayıcının güvendiği yerel TLS sertifikası ve özel anahtarı hazırlayın.
-2. Servisi başlatın (Chrome için uzantı kimliğini, Firefox için `moz-extension://` kökenini yazın):
-   ```powershell
-   $env:LLM_API_KEY = [Net.NetworkCredential]::new('', (Read-Host 'Gemini veya OpenAI API anahtarı' -AsSecureString)).Password
-   $env:COMPARE_TLS_CERT = 'C:\sertifikalar\localhost.pem'
-   $env:COMPARE_TLS_KEY = 'C:\sertifikalar\localhost-key.pem'
-   $env:COMPARE_EXTENSION_ORIGIN = 'chrome-extension://UZANTI_KIMLIGI'
-   node server/server.mjs
-   ```
-3. Geçerli bir model yanıtı alınırsa kart **AI Önerisi** etiketi ve doğrulanmış gerekçesiyle güncellenir.
-
-Servis, doluysa `LLM_API_KEY` değişkenine öncelik verir. Anahtar biçimi veya yetki hatasında sağlayıcıdan yalnızca API anahtarını kopyalayın, kullandığınız ortam değişkenini güncelleyin ve Node.js servisini yeniden başlatın.
-
-> Öneri isteği fiyat, para birimi, teklif kimliği, ürün ve satıcı puanları, puan ölçekleri ve değerlendirme sayısı içerir. Model teklif kimliğini ve kullandığı ölçütleri döndürür. Sunucu gerekçeyi doğrulanmış fiyat ve puanlarla oluşturur.
-
----
-
-## Proje Yapısı
-
-| Dosya / Klasör | Açıklama |
+| Tarayıcı | Kurulum |
 | --- | --- |
-| `extension/manifest.json` | Chrome Manifest V3 yapılandırması ve izinler |
-| `extension/adapters/` | Trendyol, Hepsiburada ve n11 için arama yolu, URL ve DOM seçicileri |
-| `extension/sites.js` | JSON-LD / Schema.org ve DOM veri çıkarımı, satıcı ve varyant ayrıştırma |
-| `extension/core.js` | GTIN/MPN kontrolü, kategori kuralları, Levenshtein/Jaccard eşleştirme ve öneri doğrulama |
-| `extension/content-script.js` | `MutationObserver` ile sayfa içi buton yerleşimi ve Shadow DOM yan paneli |
-| `extension/catalog-html.js` | İndirilen mağaza HTML'sini ayrıştırmadan önce güvenli biçimde temizleyen modül |
-| `extension/results.js` | Paralel aday taraması (55 sn ortak süre, 4,5 sn istek sınırı) ve sonuç kartları |
-| `extension/background.js` | Karşılaştırma verisi aktarımı ve gerektiğinde arka plan sekmesiyle satıcı doğrulama |
-| `server/server.mjs` | Yerel HTTPS yapay zekâ öneri servisi |
-| `server/llm-key.mjs`, `server/llm-recommendation.mjs` | API anahtarı biçim kontrolü ve kaynak tekliflerden gerekçe oluşturma |
-| `research/` | Birim/entegrasyon testleri, Firefox derleyici, eşleştirme ve SUS ölçüm araçları |
-| `build/firefox/` | `node research/build.mjs` ile üretilen Firefox WebExtensions paketi |
+| Chrome, Edge, Brave ve Opera | Uzantı yönetimini açın, geliştirici modunu etkinleştirin ve **Paketlenmemiş öğe yükle** seçeneğiyle `extension/` klasörünü yükleyin. |
+| Firefox | `about:debugging#/runtime/this-firefox` sayfasını açın ve **Geçici Eklenti Yükle** seçeneğiyle `build/firefox/manifest.json` dosyasını seçin. Firefox’u yeniden başlattığınızda geçici yüklemeyi tekrarlayın. |
 
----
+## Kullanım
 
-## Test ve Araştırma Araçları
+1. Desteklenen sitelerden birinde ürün sayfasını açın. Ürünün birden fazla varyantı varsa beden, renk veya kapasite gibi ilgili seçeneği belirleyin.
+2. **Fiyatları Karşılaştır** düğmesine tıklayın. İncelenen ürünün okunabilen bilgileri panelde gösterilir. Üç mağaza paralel taranırken doğrulanan fiyatlar listeye eklenir.
+3. **En düşük fiyatlı teklifler** bölümünde en ucuz beş doğrulanmış teklife kadar sonuç görürsünüz. Varyantı veya ürün kimliği tam doğrulanamayan adaylar varsa **Olası eşleşmeler** bölümünde ayrıca gösterilir.
 
-- **Otomatik Testler:**
-  ```bash
-  npm test
-  ```
-- **Eşleştirme Değerlendirmesi (A: Başlık Benzerliği vs B: Çok Ölçütlü):**
-  ```bash
-  node research/evaluate.mjs
-  node research/evaluate.mjs research/saha.json research/eslestirme-sonuclari.json
-  ```
-- **90 Çiftlik Boş Saha Şablonu Oluşturma:**
-  ```bash
-  node research/sahaya-hazirla.mjs research/saha.json
-  ```
-- **Veri Çıkarımı, Öneri ve SUS Ölçümü:**
-  ```bash
-  node research/measure.mjs research/olcumler.json research/olcum-sonuclari.json
-  ```
-  Saha toplama ve değerlendirme protokolü için [`research/SAHA-PLANI.md`](research/SAHA-PLANI.md) dosyasına bakın.
+Paneli **−** düğmesiyle veya sayfanın panel dışında kalan alanına tıklayarak küçültebilirsiniz. **Fiyat Listesi** baloncuğuna tıklayarak mevcut sonuçlara geri dönün.
 
----
+Bazı mağaza sayfaları okunamadığında veya tarama süresi dolduğunda panel mağaza durumunu gösterir. Liste, o taramada doğrulanabilen teklifleri içerir. Kargo, üyelik ve kişiye özel kampanyalar ödeme tutarını değiştirebilir.
 
-## Kaynaklar ve Lisans Notu
+## Ürün eşleştirme
 
-- Tarayıcı uyumluluğu için `extension/vendor/browser-polyfill.js` ([`extension/vendor/LICENSE`](extension/vendor/LICENSE)) kullanılmıştır.
-- Eklenti mimarisinde [Chrome Extensions Network Requests](https://developer.chrome.com/docs/extensions/develop/concepts/network-requests) ve [MDN WebExtensions Background Scripts](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/Background_scripts) belgeleri esas alınmıştır.
-- Yapılandırılmış öneri çıktısı [OpenAI Structured Outputs](https://developers.openai.com/api/docs/guides/structured-outputs) şemasıyla doğrulanmaktadır.
+Eklenti mevcutsa barkodu (GTIN/EAN) ve üretici kodunu (MPN) kullanır. Bu bilgiler eksikse marka, başlık ve doğrulanabilen ürün özelliklerini birlikte değerlendirir.
+
+| Ürün grubu | Eşleştirmede kullanılan özellik örnekleri |
+| --- | --- |
+| Telefon | Model, depolama, RAM, renk |
+| Ayakkabı ve giyim | Model veya ürün serisi, numara ya da beden, renk |
+| Şampuan ve kişisel bakım | Ürün türü, hacim, paket adedi |
+| Genel ürünler | Mutfak aletlerinde kapasite ve güç, monitörlerde ekran boyutu ve çözünürlük, paketli gıdada miktar ve adet, perde LED’de ölçü ve askı tipi |
+
+Satıcı veya ürün puanı okunamadığında kartta **Bilgi mevcut değil** yazılır.
+
+## Yapay zekâ önerisi
+
+Depodaki uzantı paketleri barındırılan öneri servisine bağlanacak şekilde yapılandırılmıştır. Kullanıcı kurulumu için API anahtarı veya yerel Node.js servisi gerekmez.
+
+En az iki teklif doğrulandığında uzantı öneriyi otomatik ister. Model, fiyat ve mevcut satıcı puanı gibi bilgilerle tekliflerden birini değerlendirir. Önerilen kartta **AI Önerisi** etiketi ve doğrulanmış verilere dayanan gerekçe görünür. Servise erişilemediğinde fiyat listesi kullanılabilir.
+
+## Geliştirme ve test
+
+Node.js 22 veya üzeriyle proje kökünden çalıştırın.
+
+```sh
+npm test
+npm run build:chromium
+npm run build:firefox
+npm run evaluate
+```
+
+| Konum | İçerik |
+| --- | --- |
+| `extension/adapters/`, `extension/sites.js` | Mağaza arama yolları, JSON-LD ve DOM üzerinden veri çıkarımı |
+| `extension/core.js` | Ürün kimliği ve varyant karşılaştırması, fiyat sıralaması |
+| `extension/content-script.js`, `extension/results.js` | Sayfa içi panel, paralel tarama ve teklif kartları |
+| `server/`, `render.yaml` | Öneri servisi ve Render dağıtım yapılandırması |
+| `research/` | Otomatik testler, eşleştirme değerlendirmesi ve saha çalışması araçları |
+
+Proje yöneticisi öneri servisini `npm run start:server` ile başlatabilir. Render için `COMPARE_HOSTED=1`, `LLM_MODEL` ve sunucu ortamında gizli `LLM_API_KEY` kullanılır. Servis adresi değişirse paketleri oluşturmadan önce `COMPARE_RECOMMENDATION_ORIGIN` değişkenine yeni HTTPS kökenini yazın.
+
+Saha testi ve kullanılabilirlik ölçümü için [saha planı](research/SAHA-PLANI.md) ve [doğrulama notları](research/DOGRULAMA.md) bulunur.
+
+## Kaynaklar ve lisans notu
+
+- Tarayıcı uyumluluğu için kullanılan WebExtension polyfill’in lisansı depoda yer alır. [Polyfill lisansı](extension/vendor/LICENSE)
+- Eklenti ağ istekleri ve arka plan betikleri için tarayıcı belgeleri kullanılmıştır. [Chrome ağ istekleri](https://developer.chrome.com/docs/extensions/develop/concepts/network-requests) · [MDN arka plan betikleri](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/Background_scripts)
+- Yapılandırılmış model çıktısı için sağlayıcı belgeleri kullanılmıştır. [OpenAI Structured Outputs](https://developers.openai.com/api/docs/guides/structured-outputs)
