@@ -354,7 +354,7 @@ test('LLM anahtarında kopyalanan tırnak ve görünmez karakterler düzeltilir'
 for (const apiKey of ['', 'sk-geçersiz']) test('Yerel servis geçersiz veya eksik anahtarı doğru bildirir (' + Boolean(apiKey) + ')', {timeout:6000}, async () => {
   const entry = new URL('../server/server.mjs',import.meta.url);
   const service = fork(entry, {silent:true,env:{...process.env,LLM_API_KEY:apiKey,OPENAI_API_KEY:'',COMPARE_PORT:'0',
-    COMPARE_TLS_KEY:'',COMPARE_TLS_CERT:'',COMPARE_EXTENSION_ORIGIN:''}});
+    PORT:'0',COMPARE_HOSTED:'0',COMPARE_TLS_KEY:'',COMPARE_TLS_CERT:'',COMPARE_EXTENSION_ORIGIN:''}});
   try {
     const start = await new Promise((resolve,reject) => {
       service.once('error',reject);
