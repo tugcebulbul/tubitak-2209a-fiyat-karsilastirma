@@ -107,9 +107,11 @@ globalThis.Compare = (() => {
     return attributeValue(value);
   }
   const measurementPattern = /(?<![\p{L}\d])(\d+(?:[.,]\d+)?)\s*(tb|gb|ml|lt|l|kg|gr|g|watt|w|cm|mm|inç|inc|hz|mah|v)(?![\p{L}\d])/giu;
+  const unpackMeasurements = title => String(title ?? '').replace(/×/g,'x')
+    .replace(/(\d|\b\d+(?:[.,]\d+)?\s*(?:ml|lt|l|kg|gr|g))\s*x\s*(?=\d)/gi,'$1 x ');
   function titleMeasurements(title) {
     const measurements = new Map();
-    for (const [value] of String(title ?? '').matchAll(measurementPattern)) {
+    for (const [value] of unpackMeasurements(title).matchAll(measurementPattern)) {
       const normalized = attributeValue(value);
       const unit = normalized.match(/[a-z]+$/)?.[0];
       if (!unit) continue;
@@ -118,9 +120,32 @@ globalThis.Compare = (() => {
     }
     return measurements;
   }
+  function curtainLedFeatures(title, properties = new Map()) {
+    const normalized = clean(title);
+    if (!/\b(?:\d+\s*)?led(?:li)?\b/.test(normalized) ||
+        !/\bperde\b/.test(normalized)) return null;
+    const dimensions = value => String(value ?? '').toLocaleLowerCase('tr').match(
+      /\b(\d+(?:[.,]\d+)?)\s*(mm|cm|metre|mt|m)?\s*[x×]\s*(\d+(?:[.,]\d+)?)\s*(mm|cm|metre|mt|m)\b/);
+    const measured = dimensions(properties.get('boyut') ?? properties.get('olcu')) ?? dimensions(title);
+    const millimeters = (amount, unit) => Number(amount.replace(',','.')) * ({mm:1,cm:10}[unit] ?? 1000);
+    const mount = clean(properties.get('aski tipi') ?? title).match(/\b(duz|kalp|yildiz|ay) (?:aski|kanca)\b/)?.[1] ??
+      clean(properties.get('aski tipi')).match(/^(duz|kalp|yildiz|ay)$/)?.[1];
+    return {
+      ledDimensions:measured ? [millimeters(measured[1],measured[2] ?? measured[4]),
+        millimeters(measured[3],measured[4])].join('x') + ' mm' : null,
+      ledCount:normalized.match(/\b(\d+)\s*led(?:li)?\b/)?.[1] ?? null,
+      ledStrands:normalized.match(/\b(\d+)\s*(?:sarkit(?:li)?|sacak(?:li)?)\b/)?.[1] ?? null,
+      ledModes:normalized.match(/\b(\d+)\s*(?:ayri\s+)?(?:fonksiyon(?:lu)?|mod(?:lu|a)?)\b/)?.[1] ?? null,
+      ledMount:mount ?? null,
+      ledRemote:/\b(?:kumandali|uzaktan kumanda)\b/.test(normalized) ? 'evet' : null
+    };
+  }
+  const curtainLedKeys = ['ledDimensions','ledCount','ledStrands','ledModes','ledMount','ledRemote'];
+  const sameCurtainLed = (left,right) => curtainLedKeys.every(key => left[key] && left[key] === right[key]);
   function generalMatch(a,b,av,bv,keys,brand) {
     const left = titleMeasurements(a.title), right = titleMeasurements(b.title);
     for (const [unit,values] of left) {
+      if (unit === 'mm' && av.ledDimensions && bv.ledDimensions) continue;
       const other = right.get(unit);
       if (other && (values.size !== other.size || [...values].some(value => !other.has(value)))) return false;
     }
@@ -131,7 +156,8 @@ globalThis.Compare = (() => {
     if (am && bm && am !== bm) return false;
     const sameCode = am === bm && /[a-z]/.test(am) && /\d/.test(am) && am.length >= 4;
     if (keys.some(key => Boolean(av[key]) !== Boolean(bv[key]))) return false;
-    const normalizeTitle = title => String(title ?? '').replace(measurementPattern,value => attributeValue(value));
+    if (av.color && bv.color && !genericColor(av.color) && !genericColor(bv.color) && sameCurtainLed(av,bv)) return true;
+    const normalizeTitle = title => unpackMeasurements(title).replace(measurementPattern,value => attributeValue(value));
     const score = similarity(normalizeTitle(a.title),normalizeTitle(b.title));
     const sharedVariant = keys.some(key => av[key] && bv[key]);
     if (sameCode) return score >= matching.modelTitleThreshold && [...left.keys()].every(unit => right.has(unit)) &&
@@ -167,7 +193,9 @@ globalThis.Compare = (() => {
       for (const [raw,value] of Object.entries(item.dynamicAttributes ?? {})) {
         if (!value || administrative.test(raw) || (sameShoeCode && /^(model|model no|model kodu|uretici model kodu)$/.test(raw)) ||
             (item.category === 'care' && raw === 'marka' && unknownCareBrand(value))) continue;
-        const key = variantAliases[raw] ?? raw;
+        const variant = item.variantAttributes;
+        const key = variant?.ledDimensions && /^(boyut|olcu)$/.test(raw) ? 'ledDimensions' :
+          variant?.ledMount && raw === 'aski tipi' ? 'ledMount' : variantAliases[raw] ?? raw;
         fields[key] ??= value;
       }
       return {...fields,...Object.fromEntries(Object.entries(item.variantAttributes ?? {}).filter(([,value]) => value))};
@@ -185,7 +213,10 @@ globalThis.Compare = (() => {
   function titleConflict(a,b) {
     if (a.category === 'care' && careSignals(a) !== careSignals(b)) return true;
     const signals = (title,pattern) => [...new Set(clean(title).match(pattern) ?? [])].sort().join(' ');
-    for (const pattern of [/\b(kilif|kapak|uyumlu|yedek parca|sarj cihazi|aski|kutu)\b/g,/\b(pro|max|plus|mini|ultra|lite)\b/g]) {
+    const curtainLed = a.variantAttributes?.ledMount && b.variantAttributes?.ledMount;
+    const accessory = curtainLed ? /\b(kilif|kapak|uyumlu|yedek parca|sarj cihazi|kutu)\b/g :
+      /\b(kilif|kapak|uyumlu|yedek parca|sarj cihazi|aski|kutu)\b/g;
+    for (const pattern of [accessory,/\b(pro|max|plus|mini|ultra|lite)\b/g]) {
       if (signals(a.title,pattern) !== signals(b.title,pattern)) return true;
     }
     return false;
@@ -205,7 +236,7 @@ globalThis.Compare = (() => {
     if (a.category === 'general' && ((Number(av.pack) > 1 && !bv.pack) || (Number(bv.pack) > 1 && !av.pack))) return false;
     const ag = gtin(a.barcode ?? a.gtin), bg = gtin(b.barcode ?? b.gtin);
     if (ag && bg && ag !== bg) return false;
-    const am = clean(a.model), bm = clean(b.model), ab = clean(a.brand), bb = clean(b.brand);
+    const am = clean(a.model), bm = clean(b.model), ab = productBrand(a), bb = productBrand(b);
     const ai = a.category === 'phone' && iphoneFamily(a.title), bi = b.category === 'phone' && iphoneFamily(b.title);
     if ((ai || bi) && ai !== bi) return false;
     if (a.mpn && b.mpn && clean(a.mpn).replace(/ /g,'') !== clean(b.mpn).replace(/ /g,'')) return false;
@@ -253,12 +284,36 @@ globalThis.Compare = (() => {
   }
   function clothingName(item) {
     let title = clean(item.title);
-    for (const prefix of [item.brand,item.sellerName].map(clean).filter(Boolean)) {
+    if (productBrand(item) === 'altinyildiz classics') {
+      title = title.replace(/^ac co (?=altinyildiz classics\b)/,'');
+    }
+    for (const prefix of [productBrand(item),clean(item.sellerName)].filter(Boolean)) {
       if (title.startsWith(prefix + ' ')) title = title.slice(prefix.length + 1);
     }
     const color = colorName(item.variantAttributes?.color);
     if (color) title = (' ' + title + ' ').replace(' ' + color + ' ',' ').trim();
     return title;
+  }
+  function productBrand(item) {
+    const brand = clean(item.brand);
+    return item.category === 'clothing' && brand === 'ac co altinyildiz classics' ? 'altinyildiz classics' : brand;
+  }
+  function sameClothingStyle(a,b) {
+    if (a?.category !== 'clothing' || b?.category !== 'clothing' || !productBrand(a) || productBrand(a) !== productBrand(b) ||
+        listingCondition(a.title) !== listingCondition(b.title) || titleConflict(a,b)) return false;
+    const color = colorName(a.variantAttributes?.color);
+    const otherColor = colorName(b.variantAttributes?.color);
+    const titleName = item => clean(item.title).replace(/^ac co (?=altinyildiz classics\b)/,'');
+    const sameTitleColorFamily = color.split(' ')[0] === otherColor && titleName(a) === titleName(b);
+    if (!color || (color !== otherColor && !sameTitleColorFamily)) return false;
+    const model = item => clean(item.mpn ?? item.model).replace(/ /g,'');
+    const leftModel = model(a), rightModel = model(b);
+    if (leftModel && rightModel) return leftModel === rightModel;
+    const colorWords = new Set(color.split(' '));
+    const style = item => [...new Set(clothingName(item).replace(/\b(?:dik|soguk gecirmez|standart fit)\b/g,' ')
+      .split(/\s+/).filter(word => word && !colorWords.has(word)))].sort().join(' ');
+    const left = style(a);
+    return left.split(' ').length >= 5 && left === style(b);
   }
   function seriesName(item) {
     const title = item.category === 'care' ? careIdentity(item.title) : clean(item.title);
@@ -287,7 +342,12 @@ globalThis.Compare = (() => {
         (!b.variantAttributes?.size || variantConflict('size',a.variantAttributes.size,b.variantAttributes.size,false))) {
       return a.variantAttributes.size + ' numaranın fiyatı doğrulanamadı';
     }
-    if (!clean(a.brand) || clean(a.brand) !== clean(b.brand) || listingCondition(a.title) !== listingCondition(b.title) ||
+    const requestedSize = a.variantAttributes?.size;
+    if (requestedSize && !b.variantAttributes?.size && sameClothingStyle(a,b)) {
+      const left = gtin(a.barcode ?? a.gtin), right = gtin(b.barcode ?? b.gtin);
+      if (!left || !right || left === right) return requestedSize.toUpperCase() + ' bedenin fiyatı doğrulanamadı';
+    }
+    if (!productBrand(a) || productBrand(a) !== productBrand(b) || listingCondition(a.title) !== listingCondition(b.title) ||
         titleConflict(a,b) || dynamicConflict(a,b,false)) return null;
     const av = a.variantAttributes ?? {}, bv = b.variantAttributes ?? {};
     if (required[a.category].some(key => !av[key] || !bv[key])) return null;
@@ -298,6 +358,8 @@ globalThis.Compare = (() => {
     const code = item => shoeCode(item) ?? (clean(item.mpn || item.model).replace(/ /g,'') || null);
     const modelA = code(a), modelB = code(b);
     if ((gtinA && gtinB && gtinA !== gtinB) || (modelA && modelB && modelA !== modelB)) return null;
+    if (sameCurtainLed(av,bv)) return 'Işık rengi veya ürün kimliği tam doğrulanamadı';
+    if (sameClothingStyle(a,b)) return 'Ürün kodu iki ilanda da doğrulanamadı';
     const appleA = iphoneFamily(a.title), appleB = iphoneFamily(b.title);
     if (appleA && appleB && appleA !== appleB) return null;
     const galaxyA = galaxyIdentity(a), galaxyB = galaxyIdentity(b);
@@ -373,6 +435,17 @@ globalThis.Compare = (() => {
   }
   const reasons = ['price', 'productRating', 'sellerRating', 'reviewCount'];
   const reasonLabels = {price: 'Fiyat', productRating: 'Ürün puanı', sellerRating: 'Satıcı puanı', reviewCount: 'Değerlendirme sayısı'};
+  function buildRecommendation(choice, offers) {
+    const selected = offers.find(offer => offer.id === choice?.id);
+    if (!selected || !Array.isArray(choice.criteria) || choice.criteria.length > reasons.length ||
+        !choice.criteria.every(field => reasons.includes(field))) return null;
+    const fields = new Set(['price','sellerRating',...choice.criteria]);
+    const facts = [...fields].filter(field => selected[field] != null).map(field => {
+      const source = selected[field];
+      return typeof source === 'object' ? {field,value:source.value,scale:source.scale} : {field,value:source,scale:null};
+    });
+    return {id:selected.id,facts,missingData:reasons.some(field => selected[field] == null)};
+  }
   function recommendation(result, offers) {
     const selected = offers.find(o => o.id === result?.id);
     if (!selected || !Array.isArray(result.facts) || !result.facts.length || result.facts.length > 4) return null;
@@ -391,5 +464,5 @@ globalThis.Compare = (() => {
       reasonLabels[field] + ' ' + (field === 'price' ? value.toLocaleString('tr-TR') + ' TL' : value + (scale ? '/' + scale : ''))).join(', ');
     return {id: selected.id, detail, missing: missing.map(key => reasonLabels[key])};
   }
-  return {clean, price, gtin, similarity, baseline, iphoneFamily, colorName, careIdentity, clothingName, match, classify, offerId, sameOffer, top, recommendationPayload, recommendation, reasons, supportsComparison, hasRequiredVariant, missingVariantFields, shoeCode, possibleMatch, seriesName, sameNamedShoe};
+  return {clean, price, gtin, similarity, baseline, iphoneFamily, colorName, careIdentity, clothingName, match, classify, offerId, sameOffer, top, recommendationPayload, recommendation, buildRecommendation, reasons, supportsComparison, hasRequiredVariant, missingVariantFields, shoeCode, possibleMatch, seriesName, sameNamedShoe, sameClothingStyle, titleMeasurements, curtainLedFeatures};
 })();

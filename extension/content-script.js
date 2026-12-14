@@ -19,12 +19,83 @@
     void discardComparison(key);
     mounted?.shadow?.querySelector?.('button')?.setAttribute('aria-expanded','false');
     previousFocus?.focus();
+    previousFocus = null;
+  }
+  function alignN11Restore() {
+    if (site.name !== 'n11' || !panel?.minimized) return;
+    const selectors = [
+      '[aria-label*="asistan" i]', '[title*="asistan" i]', '[id*="assistant" i]', '[id*="asistan" i]',
+      '[class*="assistant" i]', '[class*="asistan" i]', '[id*="chatbot" i]', '[class*="chatbot" i]',
+      '[data-testid*="assistant" i]', '[data-testid*="asistan" i]',
+      '[id*="chat" i]', '[class*="chat-" i]', '[aria-label*="sohbet" i]',
+      'img[alt*="asistan" i]', 'img[src*="asistan" i]', 'img[src*="assistant" i]',
+      'iframe[src*="asistan" i]', 'iframe[src*="chat" i]'
+    ];
+    const candidates = new Set();
+    for (const element of document.querySelectorAll(selectors.join(','))) {
+      candidates.add(element);
+      const control = element.closest?.('button, a, [role="button"]');
+      if (control) candidates.add(control);
+      for (const child of element.querySelectorAll?.('button, a, [role="button"], img, iframe') ?? []) {
+        candidates.add(child);
+      }
+    }
+    const viewportRight = document.documentElement.clientWidth || window.innerWidth;
+    const bubbles = [...candidates].flatMap(element => {
+      const rect = element.getBoundingClientRect();
+      if (rect.width < 36 || rect.height < 36 || rect.width > 90 || rect.height > 90 ||
+          Math.abs(rect.width - rect.height) > 12 || rect.right > viewportRight ||
+          rect.right < viewportRight - 100 || rect.bottom > window.innerHeight ||
+          rect.bottom < window.innerHeight - 130) return [];
+      const style = getComputedStyle(element);
+      if (style.visibility !== 'visible' || style.opacity === '0') return [];
+      for (let ancestor = element; ancestor && ancestor !== document.body; ancestor = ancestor.parentElement) {
+        if (getComputedStyle(ancestor).position === 'fixed') return [rect];
+      }
+      return [];
+    });
+    const bubble = bubbles.sort((a,b) => b.bottom - a.bottom || b.width - a.width)[0];
+    const {host,restoreButton} = panel;
+    const bounds = host.getBoundingClientRect?.();
+    Object.assign(restoreButton.style, bubble && bounds ? {
+      width:bubble.width + 'px', height:bubble.height + 'px',
+      right:(bounds.right - bubble.right) + 'px', bottom:(bounds.bottom - bubble.top + 8) + 'px'
+    } : {width:'',height:'',right:'',bottom:''});
+  }
+  function updateRestoreTarget() {
+    if (!panel?.minimized) return;
+    alignN11Restore();
+    const {host,frame,restoreButton} = panel;
+    const bounds = host.getBoundingClientRect();
+    const target = restoreButton.getBoundingClientRect();
+    if (!bounds.width || !bounds.height || !target.width || !target.height) return;
+    frame.style.setProperty('--fk-restore-x', (target.left - bounds.left) + 'px');
+    frame.style.setProperty('--fk-restore-y', (target.top - bounds.top) + 'px');
+    frame.style.setProperty('--fk-restore-scale-x', target.width / bounds.width);
+    frame.style.setProperty('--fk-restore-scale-y', target.height / bounds.height);
+  }
+  function setPanelMinimized(minimized, moveFocus = true) {
+    if (!panel || panel.minimized === minimized) return;
+    const {host,frame,restoreButton} = panel;
+    panel.minimized = minimized;
+    updateRestoreTarget();
+    host.toggleAttribute('data-fk-minimized',minimized);
+    host.style.pointerEvents = minimized ? 'none' : 'auto';
+    frame.inert = minimized;
+    frame.tabIndex = minimized ? -1 : 0;
+    restoreButton.tabIndex = minimized ? 0 : -1;
+    mounted?.shadow?.querySelector?.('button')?.setAttribute('aria-expanded',String(!minimized));
+    if (moveFocus) (minimized ? restoreButton : frame).focus();
   }
   async function open() {
     if (pending) return false;
     if (!api.runtime.id) {
       close();
       return false;
+    }
+    if (panel?.minimized && panel.page === location.href) {
+      setPanelMinimized(false);
+      return true;
     }
     const product = read();
     if (!product) return false;
@@ -41,18 +112,61 @@
       const frame = document.createElement('iframe');
       const host = document.createElement('div');
       const shadow = host.attachShadow({mode:'closed'});
+      const panelStyles = `
+        iframe { box-sizing: border-box; transform-origin: top left; border-radius: 16px;
+          transition: opacity 240ms ease, transform 260ms ease, border-radius 260ms ease, visibility 0s; }
+        :host([data-fk-minimized]) iframe { opacity: 0; border-radius: 50%;
+          transform: translate(var(--fk-restore-x, 0px), var(--fk-restore-y, 0px))
+            scale(var(--fk-restore-scale-x, 1), var(--fk-restore-scale-y, 1));
+          visibility: hidden; pointer-events: none;
+          transition: opacity 240ms ease 20ms, transform 260ms ease, border-radius 260ms ease, visibility 0s 260ms; }
+        .restore { position: absolute; right: 20px; bottom: 0; box-sizing: border-box;
+          display: grid; place-items: center; width: 56px; height: 56px;
+          visibility: hidden; opacity: 0; pointer-events: none; cursor: pointer;
+          border: 1px solid #1e40af; border-radius: 50%; padding: 2px;
+          background: linear-gradient(135deg,#1d4ed8,#166534); color: #fff;
+          box-shadow: 0 8px 24px rgba(29,78,216,.3);
+          font: 700 11px/1.15 system-ui, sans-serif;
+          transition: opacity 160ms ease, visibility 0s 160ms; }
+        :host([data-fk-minimized]) .restore { visibility: visible; opacity: 1;
+          pointer-events: auto; transition: opacity 120ms ease 130ms, visibility 0s; }
+        .restore:hover { background: linear-gradient(135deg,#1e40af,#14532d); }
+        .restore-n11 { bottom: calc(70px + env(safe-area-inset-bottom, 0px)); }
+        .restore-hepsiburada { width: 70px; height: 70px; font-size: 14px; }
+        .restore:focus-visible { outline: 2px solid #2563eb; outline-offset: 2px; }
+        @media (prefers-reduced-motion: reduce) {
+          iframe, .restore, :host([data-fk-minimized]) iframe,
+          :host([data-fk-minimized]) .restore { transition: none; }
+        }`;
+      if (typeof CSSStyleSheet === 'function' && 'adoptedStyleSheets' in shadow && CSSStyleSheet.prototype.replaceSync) {
+        const sheet = new CSSStyleSheet();
+        sheet.replaceSync(panelStyles);
+        shadow.adoptedStyleSheets = [sheet];
+      } else {
+        const style = document.createElement('style');
+        style.textContent = panelStyles;
+        shadow.append(style);
+      }
+      const restoreButton = document.createElement('button');
+      restoreButton.type = 'button';
+      restoreButton.className = 'restore restore-' + site.name.toLowerCase();
+      restoreButton.textContent = 'Fiyat Listesi';
+      restoreButton.title = 'Fiyat listesini aç';
+      restoreButton.setAttribute('aria-label','Fiyat Listesi panelini aç');
+      restoreButton.tabIndex = -1;
+      restoreButton.addEventListener('click',() => setPanelMinimized(false));
       Object.assign(host.style,{all:'initial',position:'fixed',zIndex:'2147483647',top:'12px',
         right:'12px',bottom:'12px',width:'min(430px, calc(100vw - 24px))',display:'block',colorScheme:'light'});
       Object.assign(frame.style,{display:'block',width:'100%',height:'100%',border:'1px solid #d4dfee',
-        borderRadius:'16px',boxShadow:'0 18px 50px rgba(15, 23, 42, 0.22)',background:'#f6f8fc'});
+        boxShadow:'0 18px 50px rgba(15, 23, 42, 0.22)',background:'#f6f8fc'});
       frame.title = 'Fiyat karşılaştırma paneli';
       const input = api.runtime.getURL('results.html') + '?panel=1&id=' + key;
       frame.referrerPolicy = 'no-referrer';
       frame.src = input;
       const frameUrl = new URL(input);
-      panel = {host,frame,key,origin:frameUrl.protocol + '//' + frameUrl.host};
+      panel = {host,frame,restoreButton,key,page:pageAtClick,minimized:false,origin:frameUrl.protocol + '//' + frameUrl.host};
       previousFocus = mounted?.shadow?.querySelector?.('button') ?? document.activeElement;
-      shadow.append(frame);
+      shadow.append(frame,restoreButton);
       document.documentElement.append(host);
       mounted?.shadow?.querySelector?.('button')?.setAttribute('aria-expanded','true');
       frame.focus();
@@ -61,11 +175,18 @@
     finally { pending = false; }
   }
   window.addEventListener('message', event => {
-    if (panel && event.source === panel.frame.contentWindow && event.origin === panel.origin &&
-      event.data?.type === 'closePriceComparison') close();
+    if (!panel || event.source !== panel.frame.contentWindow || event.origin !== panel.origin) return;
+    if (event.data?.type === 'closePriceComparison') close();
+    if (event.data?.type === 'minimizePriceComparison') setPanelMinimized(true);
   });
+  document.addEventListener('click', event => {
+    if (!panel || panel.minimized) return;
+    const path = event.composedPath();
+    if (path.includes(panel.host) || (mounted && path.includes(mounted.host))) return;
+    setPanelMinimized(true,false);
+  },true);
   document.addEventListener('keydown', event => {
-    if (event.key === 'Escape' && panel) close();
+    if (event.key === 'Escape' && panel && !panel.minimized) close();
   });
   async function inspectPage() {
     const url = new URL(location.href);
@@ -126,48 +247,110 @@
   }
   function cleanupMount() {
     if (!mounted) return;
-    mounted.restore?.();
+    mounted.sizeObserver?.disconnect();
     mounted.host.remove();
+    mounted.restoreLayout?.();
     mounted = null;
   }
-  function saveStyles(el, props) {
-    if (!el?.style) return () => {};
-    const prev = props.map(p => [p, el.style.getPropertyValue(p), el.style.getPropertyPriority(p)]);
+  function setLayoutStyles(node, styles) {
+    const previous = Object.keys(styles).map(key =>
+      [key,node.style.getPropertyValue(key),node.style.getPropertyPriority(key)]);
+    for (const [key,value] of Object.entries(styles)) node.style.setProperty(key,value,'important');
     return () => {
-      for (const [p, val, pri] of prev) {
-        if (val) el.style.setProperty(p, val, pri);
-        else el.style.removeProperty(p);
+      for (const [key,value,priority] of previous) {
+        if (value) node.style.setProperty(key,value,priority);
+        else node.style.removeProperty(key);
       }
     };
+  }
+  function purchaseRow(position) {
+    let row = position;
+    for (let parent = row.parentElement; parent && !['BODY','HTML','MAIN'].includes(parent.tagName); parent = row.parentElement) {
+      const layout = getComputedStyle(parent);
+      const horizontal = /^(inline-)?flex$/.test(layout.display) && layout.flexDirection.startsWith('row');
+      const multipleColumns = /^(inline-)?grid$/.test(layout.display) && layout.gridTemplateColumns.trim().includes(' ');
+      if (!horizontal && !multipleColumns) break;
+      row = parent;
+    }
+    return row;
+  }
+  function trendyolPurchaseSlots(row, position) {
+    for (let cart = position; cart && cart !== row; cart = cart.parentElement) {
+      const container = cart.parentElement;
+      const controls = [...container.children].filter(node => node !== mounted?.host && node.getClientRects?.().length);
+      const buyNow = controls.find(node => Compare.clean(node.textContent) === 'simdi al');
+      if (!buyNow || buyNow === cart) continue;
+      const reserved = controls.filter(node => node !== cart && node !== buyNow);
+      const reservedWidth = reserved.reduce((width,node) => width + node.getBoundingClientRect().width,0);
+      const spacing = reservedWidth + 8 * controls.length;
+      const remaining = container.getBoundingClientRect().width - spacing;
+      if (remaining >= 414 && reserved.every(node => node.getBoundingClientRect().width <= 80)) {
+        return {container,cart,buyNow,basis:`calc((100% - ${spacing}px) / 3)`};
+      }
+    }
+    return null;
   }
   function mount() {
     if (lastPage !== location.href) {
       lastPage = location.href;
       close();
     }
+    updateRestoreTarget();
     const onProduct = site.product.test(location.pathname);
     const cart = onProduct ? buyButton() ?? document.querySelector('h1') : null;
-    if (cart === mountedCart && mounted?.host.isConnected) return;
-    cleanupMount();
-    mountedCart = cart;
-    if (!cart) return;
+    if (!cart) {
+      cleanupMount();
+      mountedCart = null;
+      return;
+    }
     const rawTarget = cart.matches?.('a,button,[role="button"]') ? cart : cart.closest?.('a,button,[role="button"]') ?? cart.querySelector?.('button,[role="button"],a') ?? cart;
     const position = rawTarget;
     const isHeading = position.tagName === 'H1';
-    const useOriginalLayout = isHeading || site.name === 'Trendyol';
+    const row = isHeading ? position : purchaseRow(position);
+    const trendyolSlots = site.name === 'Trendyol' && row !== position ? trendyolPurchaseSlots(row,position) : null;
+    const parent = position.parentElement;
+    const wasInline = mountedCart === cart && mounted?.inline;
+    const availableWidth = (isHeading ? 0 : position.getBoundingClientRect().width) +
+      (wasInline ? mounted.host.getBoundingClientRect().width + 8 : 0);
+    const otherControls = parent ? [...parent.children].filter(node =>
+      node !== position && node !== mounted?.host && node.getClientRects?.().length) : [];
+    const parentStyle = parent && getComputedStyle(parent);
+    const inline = Boolean(trendyolSlots) || (!isHeading && parent && availableWidth >= 360 && purchaseRow(parent) === parent &&
+      (!otherControls.length || (/^(inline-)?flex$/.test(parentStyle.display) &&
+        parentStyle.flexDirection.startsWith('row') && otherControls.every(node =>
+          node.getBoundingClientRect().width <= 80 && getComputedStyle(node).flexGrow === '0'))));
+    const anchor = trendyolSlots?.container ?? (inline ? parent : row);
+    const fixed = anchor.getClientRects().length === 0;
+    if (cart === mountedCart && mounted?.anchor === anchor && mounted.inline === inline &&
+        mounted.buyNow === trendyolSlots?.buyNow && mounted.basis === trendyolSlots?.basis &&
+        mounted.fixed === fixed && mounted.host.isConnected) return;
+    cleanupMount();
+    mountedCart = cart;
     const host = document.createElement('span');
+    host.setAttribute('data-fk-trigger','');
     const shadow = host.attachShadow({mode:'closed'});
     const sheet = document.createElement('style');
-    sheet.textContent = `.fk-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;${useOriginalLayout ? 'border-radius:999px;' : 'min-height:36px;height:100%;box-sizing:border-box;border-radius:8px;'}background:linear-gradient(135deg,#1d4ed8,#15803d);color:#fff;border:1px solid rgba(15,23,42,.12);font:600 12.5px/1.2 system-ui,-apple-system,sans-serif;padding:7px 12px;cursor:pointer;box-shadow:0 2px 8px rgba(29,78,216,.22);transition:transform .12s ease,box-shadow .12s ease,opacity .12s ease;white-space:nowrap}` +
+    sheet.textContent = `.fk-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;box-sizing:border-box;max-width:100%;border-radius:8px;padding:8px 16px;${isHeading ? '' : 'min-width:min(176px,100%);min-height:36px;'}background:linear-gradient(135deg,#1d4ed8,#15803d);color:#fff;border:1px solid rgba(15,23,42,.12);font:600 12.5px/1.2 system-ui,-apple-system,sans-serif;cursor:pointer;box-shadow:0 2px 8px rgba(29,78,216,.22);transition:transform .12s ease,box-shadow .12s ease,opacity .12s ease}` +
+      `.fk-btn svg{flex:none}` +
       `.fk-btn:hover:not(:disabled){transform:translateY(-1px);box-shadow:0 4px 12px rgba(29,78,216,.3)}` +
       `.fk-btn:active:not(:disabled){transform:translateY(0)}` +
       `.fk-btn:focus-visible{outline:2px solid #2563eb;outline-offset:2px}` +
       `.fk-btn:disabled{opacity:.65;cursor:wait}`;
     const button = document.createElement('button');
     button.className = 'fk-btn';
-    Object.assign(host.style, useOriginalLayout
-      ? {all:'initial',display:'inline-flex',verticalAlign:'middle',maxWidth:'100%',margin:'6px 0 6px 8px'}
-      : {all:'initial',display:'inline-flex',alignItems:'center',flex:'0 0 auto',position:'relative',zIndex:'2',verticalAlign:'middle',maxWidth:'100%',margin:'0'});
+    Object.assign(host.style,{all:'initial',display:'block',boxSizing:'border-box',width:'100%',maxWidth:'100%',margin:'8px 0 0'});
+    if (inline) {
+      Object.assign(host.style,{display:'flex',flex:'1 1 0%',minWidth:'0',width:'auto',margin:'0'});
+      button.style.width = '100%';
+    }
+    if (trendyolSlots) {
+      host.style.flex = '0 0 ' + trendyolSlots.basis;
+      button.style.minWidth = '0';
+      button.style.padding = '4px 8px';
+      button.style.textWrap = 'balance';
+    }
+    if (fixed) Object.assign(host.style,{position:'fixed',right:'12px',bottom:'80px',zIndex:'2147483646',
+      width:'auto',maxWidth:'calc(100vw - 24px)',margin:'0'});
     button.type = 'button';
     if (typeof document.createElementNS === 'function') {
       const icon = document.createElementNS('http://www.w3.org/2000/svg','svg');
@@ -184,8 +367,12 @@
     const textNode = document.createElement('span');
     textNode.textContent = label;
     button.append(textNode);
-    button.setAttribute('aria-expanded',String(Boolean(panel)));
+    button.setAttribute('aria-expanded',String(Boolean(panel && !panel.minimized)));
     button.addEventListener('click', async () => {
+      if (panel && !panel.minimized) {
+        setPanelMinimized(true);
+        return;
+      }
       button.disabled = true;
       textNode.textContent = label;
       if (!await open()) {
@@ -195,50 +382,48 @@
       button.disabled = false;
     });
     shadow.append(sheet,button);
-    let restore = null;
-    if (useOriginalLayout) {
-      position.insertAdjacentElement('afterend',host);
-    } else {
-      const parent = position.parentElement;
-      const parentStyle = typeof getComputedStyle === 'function' && parent ? getComputedStyle(parent) : null;
-      const isRowFlex = parentStyle && (parentStyle.display === 'flex' || parentStyle.display === 'inline-flex') && parentStyle.flexDirection.startsWith('row');
-      const visibleSiblings = parent ? [...parent.children].filter(el => el !== position && el !== host && el.getClientRects?.().length) : [];
-      const restorePos = saveStyles(position, ['flex', 'min-width', 'width', 'max-width']);
-      position.style?.setProperty('flex', '1 1 0%', 'important');
-      position.style?.setProperty('min-width', '0', 'important');
-      position.style?.setProperty('width', 'auto', 'important');
-      position.style?.setProperty('max-width', '100%', 'important');
-      if (isRowFlex || visibleSiblings.length === 0) {
-        const restoreParent = saveStyles(parent, ['display', 'flex-direction', 'flex-wrap', 'align-items', 'gap']);
-        if (parent?.style) {
-          if (!isRowFlex) {
-            parent.style.setProperty('display', 'flex', 'important');
-            parent.style.setProperty('flex-direction', 'row', 'important');
-          }
-          parent.style.setProperty('flex-wrap', 'nowrap', 'important');
-          parent.style.setProperty('align-items', isRowFlex ? 'center' : 'stretch', 'important');
-          parent.style.setProperty('gap', '8px', 'important');
+    let restoreLayout;
+    if (fixed) document.body.append(host);
+    else if (inline) {
+      const restoreParent = setLayoutStyles(anchor,{display:'flex','flex-direction':'row','column-gap':'8px'});
+      const flex = {flex:trendyolSlots ? '0 0 ' + trendyolSlots.basis : '1 1 0%',
+        width:'auto','min-width':'0',...(trendyolSlots ? {'box-sizing':'border-box'} : {})};
+      const cartSlot = trendyolSlots?.cart ?? position;
+      const restoreCart = setLayoutStyles(cartSlot,flex);
+      const restoreBuyNow = trendyolSlots ? setLayoutStyles(trendyolSlots.buyNow,flex) : null;
+      cartSlot.insertAdjacentElement('afterend',host);
+      restoreLayout = () => { restoreBuyNow?.(); restoreCart(); restoreParent(); };
+    }
+    else anchor.insertAdjacentElement('afterend',host);
+    let sizeObserver = null;
+    if (!isHeading) {
+      const syncButtonStyle = () => {
+        const height = position.getBoundingClientRect().height;
+        const value = height > 0 ? height + 'px' : '';
+        if (button.style.minHeight !== value) button.style.minHeight = value;
+        if (typeof getComputedStyle !== 'function') return;
+        const cartLabel = [...position.querySelectorAll('span,b,strong,p,div')].findLast(node =>
+          node.getClientRects().length && /^(sepete ekle|sepete at)$/.test(Compare.clean(node.textContent)));
+        const typography = getComputedStyle(cartLabel ?? position);
+        for (const property of ['fontFamily','fontSize','fontWeight','fontStyle','lineHeight','letterSpacing']) {
+          const value = trendyolSlots && property === 'fontSize' ? `min(${typography.fontSize},16px)`
+            : trendyolSlots && property === 'lineHeight' ? '1.15' : typography[property];
+          if (textNode.style[property] !== value) textNode.style[property] = value;
         }
-        position.insertAdjacentElement('afterend', host);
-        restore = () => { restorePos(); restoreParent(); };
-      } else {
-        const row = document.createElement('span');
-        row.setAttribute('data-fk-row', '1');
-        Object.assign(row.style, {all:'initial',display:'flex',flexDirection:'row',flexWrap:'nowrap',alignItems:'stretch',gap:'8px',width:'100%',maxWidth:'100%',boxSizing:'border-box'});
-        position.insertAdjacentElement('beforebegin', row);
-        row.append(position, host);
-        restore = () => {
-          restorePos();
-          if (row.parentNode) row.insertAdjacentElement('beforebegin', position);
-          row.remove();
-        };
+      };
+      syncButtonStyle();
+      if (typeof ResizeObserver === 'function') {
+        sizeObserver = new ResizeObserver(syncButtonStyle);
+        sizeObserver.observe(position,{box:'border-box'});
       }
     }
-    mounted = {host,shadow,restore};
+    mounted = {host,shadow,anchor,inline,buyNow:trendyolSlots?.buyNow,basis:trendyolSlots?.basis,fixed,sizeObserver,restoreLayout};
   }
-  new MutationObserver(() => {
+  function scheduleMount() {
     if (timer) return;
     timer = setTimeout(() => { timer = null; mount(); }, 250);
-  }).observe(document.body, {childList:true,subtree:true});
+  }
+  new MutationObserver(scheduleMount).observe(document.body, {childList:true,subtree:true});
+  window.addEventListener('resize',scheduleMount);
   mount();
 })();

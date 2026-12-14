@@ -16,7 +16,7 @@
   - Öncelikle barkod (`GTIN`) ve üretici model kodu (`MPN`) kontrol edilir.
   - Bu alanlar yoksa marka, Levenshtein/Jaccard metin benzerliği ve kategoriye özgü zorunlu varyant kuralları (telefonlarda depolama/RAM/renk, ayakkabılarda numara/renk, giyimde beden/renk, kişisel bakımda hacim/paket adedi/ürün tipi) birlikte değerlendirilir.
 - **Doğrulanmış Fiyat Sıralaması:** Yalnızca aynı ürün ve varyanta ait, güncel TL fiyatı doğrulanan en düşük fiyatlı ilk **5 teklif** sıralanır. Eksik puanlar tahmin edilmez, **Bilgi mevcut değil** olarak belirtilir.
-- **Açıklanabilir Yapay Zekâ Önerisi (İsteğe Bağlı):** Yerel Node.js servisi en ucuz beş doğrulanmış teklifi, fiyat ve satıcı puanı dengesi başta olmak üzere değerlendirmesi için LLM API'sine gönderir. Servis, önerilen teklif kimliğini doğrular ve gerekçedeki değerleri kaynak tekliften alır.
+- **Yapay Zekâ Önerisi:** En az iki teklif doğrulandığında Gemini veya OpenAI fiyat ve satıcı puanını değerlendirir. Gerekçe doğrulanmış teklif bilgilerinden oluşturulur.
 
 ---
 
@@ -43,9 +43,15 @@
 
 ---
 
-## Yerel Yapay Zekâ Öneri Servisi (İsteğe Bağlı)
+## Yapay Zekâ Önerisinin Yayınlanması
 
-Fiyat karşılaştırması Node.js servisi olmadan çalışır. Araştırma prototipinde isteğe bağlı AI önerisi, API anahtarını sunucu tarafında saklayan ve `127.0.0.1:8787` adresinde çalışan yerel HTTPS servisi üzerinden sınanır. Servis Node.js 22 veya üzerini gerektirir.
+Kullanıcının yalnızca eklentiyi kurması için proje yöneticisi öneri servisini HTTPS sağlayan bir Node.js barındırma ortamında çalıştırır. Sunucuda `COMPARE_HOSTED=1`, `LLM_API_KEY` ve sağlayıcıya uygun `LLM_MODEL` ayarlanır. Başlatma komutu `npm run start:server` olur. Sunucu, barındırma ortamının `PORT` değişkenini kullanır.
+
+Yayın paketi oluşturulurken `COMPARE_RECOMMENDATION_ORIGIN` değişkenine servis kökeni yazılır. `npm run build:chromium` ve `npm run build:firefox` komutları, servis adresini ve gerekli erişim iznini ilgili pakete ekler. API anahtarı sunucunun ortam değişkeninde saklanır. Kullanıcı, hazırlanan tarayıcı paketini kurduğunda en az iki teklif doğrulanırsa model otomatik çağrılır.
+
+### Yerel geliştirme
+
+Gemini veya OpenAI ile araştırma testi yapmak için yerel HTTPS servisi kullanılabilir. Servis Node.js 22 veya üzerini gerektirir.
 
 1. `127.0.0.1` için tarayıcının güvendiği yerel TLS sertifikası ve özel anahtarı hazırlayın.
 2. Servisi başlatın (Chrome için uzantı kimliğini, Firefox için `moz-extension://` kökenini yazın):
@@ -56,24 +62,11 @@ Fiyat karşılaştırması Node.js servisi olmadan çalışır. Araştırma prot
    $env:COMPARE_EXTENSION_ORIGIN = 'chrome-extension://UZANTI_KIMLIGI'
    node server/server.mjs
    ```
-3. Tarama sonunda en az iki teklif doğrulanırsa öneri otomatik istenir. Seçilen teklifin kartı yeşil çerçeve, **AI Önerisi** etiketi ve gerekçesiyle gösterilir. İşiniz bitince servisi `Ctrl+C` ile durdurun ve `Remove-Item Env:LLM_API_KEY` komutunu çalıştırın.
+3. Geçerli bir model yanıtı alınırsa kart **AI Önerisi** etiketi ve doğrulanmış gerekçesiyle güncellenir.
 
 Servis, doluysa `LLM_API_KEY` değişkenine öncelik verir. Anahtar biçimi veya yetki hatasında sağlayıcıdan yalnızca API anahtarını kopyalayın, kullandığınız ortam değişkenini güncelleyin ve Node.js servisini yeniden başlatın.
 
 > Öneri isteği fiyat, para birimi, teklif kimliği, ürün ve satıcı puanları, puan ölçekleri ve değerlendirme sayısı içerir. Model teklif kimliğini ve kullandığı ölçütleri döndürür. Sunucu gerekçeyi doğrulanmış fiyat ve puanlarla oluşturur.
-
----
-
-## Yetkili Teklif Kataloğu (İsteğe Bağlı)
-
-Yazılı erişim ve gösterim izni verilen yerel JSON veya HTTPS katalog beslemeleri `server/catalog.mjs` üzerinden karşılaştırmaya dahil edilebilir:
-
-1. `server/.env.example` dosyasını referans alarak yerel `server/.env` dosyanızı oluşturun (`.env` dosyaları `.gitignore` ile korunur, depoya eklemeyin).
-2. `COMPARE_CATALOG_FILE` veya `COMPARE_<MAĞAZA>_FEED_URL` / `COMPARE_<MAĞAZA>_FEED_TOKEN` değişkenlerini ayarlayıp servisi başlatın:
-   ```bash
-   node --env-file=server/.env server/server.mjs
-   ```
-3. Bir saatten eski veya `currency: "TRY"`, `available: true` koşullarını sağlamayan kayıtlar sıralamaya alınmaz.
 
 ---
 
@@ -89,9 +82,8 @@ Yazılı erişim ve gösterim izni verilen yerel JSON veya HTTPS katalog besleme
 | `extension/catalog-html.js` | İndirilen mağaza HTML'sini ayrıştırmadan önce güvenli biçimde temizleyen modül |
 | `extension/results.js` | Paralel aday taraması (55 sn ortak süre, 4,5 sn istek sınırı) ve sonuç kartları |
 | `extension/background.js` | Karşılaştırma verisi aktarımı ve gerektiğinde arka plan sekmesiyle satıcı doğrulama |
-| `server/server.mjs` | Yerel HTTPS öneri ve yetkili katalog servisi |
+| `server/server.mjs` | Yerel HTTPS yapay zekâ öneri servisi |
 | `server/llm-key.mjs`, `server/llm-recommendation.mjs` | API anahtarı biçim kontrolü ve kaynak tekliflerden gerekçe oluşturma |
-| `server/catalog.mjs` | Yetkili yerel/HTTPS katalog okuyucu ve şema doğrulayıcı |
 | `research/` | Birim/entegrasyon testleri, Firefox derleyici, eşleştirme ve SUS ölçüm araçları |
 | `build/firefox/` | `node research/build.mjs` ile üretilen Firefox WebExtensions paketi |
 

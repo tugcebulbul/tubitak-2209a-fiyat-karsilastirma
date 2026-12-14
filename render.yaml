@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: tubitak-fiyat-oneri
+    runtime: node
+    plan: free
+    buildCommand: npm test
+    startCommand: npm run start:server
+    healthCheckPath: /health
+    envVars:
+      - key: COMPARE_HOSTED
+        value: "1"
+      - key: LLM_API_KEY
+        sync: false
+      - key: LLM_MODEL
+        sync: false

@@ -6,6 +6,7 @@
   "scripts": {
     "test": "node --test research/core.test.mjs research/results.test.mjs research/catalog.test.mjs",
     "build:firefox": "node research/build.mjs",
+    "build:chromium": "node research/build.mjs chromium",
     "evaluate": "node research/evaluate.mjs",
     "start:server": "node server/server.mjs"
   }

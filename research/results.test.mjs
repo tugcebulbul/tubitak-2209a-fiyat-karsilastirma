@@ -34,7 +34,7 @@ function view(overrides = {}) {
   }));
   const context = createContext({
     document:{visibilityState:overrides.requestAnimationFrame ? 'visible' : 'hidden',
-      querySelector:selector => nodes[selector],createElement:tag => new Element(tag),
+      querySelector:selector => nodes[selector],createElement:tag => new Element(tag),addEventListener() {},
       implementation:{createHTMLDocument:() => ({createElement:() => ({set innerHTML(html) { this.content = overrides.parseHtml(html); }})})}},
     CatalogHtml,
     location:{search:''}, Compare, Sites, URL, URLSearchParams, AbortSignal, TextEncoder, JSON, Intl, setTimeout,
@@ -58,7 +58,8 @@ test('Panel kapanırken geçersiz Chrome bağlamı hata üretmez', async () => {
   const site = Sites.siteOf(new URL(url));
   const document = {querySelector:() => null,querySelectorAll:() => [],body:{},documentElement:{append() {}},
     addEventListener:(type,callback) => {if (type === 'keydown') keydown = callback;},
-    createElement:tag => ({style:{},focus() {},attachShadow:() => ({append() {}}),remove() { if (tag === 'div') removed = true; }})};
+    createElement:tag => ({style:{},focus() {},setAttribute() {},addEventListener() {},
+      attachShadow:() => ({append() {}}),remove() { if (tag === 'div') removed = true; }})};
   const context = createContext({chrome:{runtime},Compare,Sites:{siteOf:() => site,extract:() => ({productUrl:url,variantAttributes:{},price})},
     document,location:{href:url,pathname:new URL(url).pathname},URL,window:{addEventListener() {}},
     MutationObserver:class {observe() {}},setTimeout});
@@ -75,6 +76,214 @@ test('Panel kapanırken geçersiz Chrome bağlamı hata üretmez', async () => {
   assert.equal(removed,true);
 });
 
+test('Panel üç mağazada Fiyat Listesi düğmesine küçülür, geri açılır ve kapanır', async () => {
+  const source = readFileSync(new URL('../extension/content-script.js',import.meta.url),'utf8');
+  for (const site of Sites.all) {
+    const url = new URL('https://' + site.domain + (site.name === 'n11' ? '/urun/ornek-123' : '/ornek-p-123'));
+    let onRuntimeMessage, onPanelMessage, onPageClick, currentHost, focused;
+    const prepared = [], discarded = [];
+    const assistant = {getBoundingClientRect:() => ({
+      left:1188,width:60,height:58,top:729,right:1248,bottom:787
+    })};
+    const assistantWidget = {
+      getBoundingClientRect:() => ({width:175,height:58,top:729,right:1248,bottom:787}),
+      querySelectorAll:() => [assistant]
+    };
+    const origin = 'chrome-extension://installed';
+    const runtime = {id:'installed',getURL:page => origin + '/' + page,
+      onMessage:{addListener:callback => {onRuntimeMessage = callback;}},
+      async sendMessage(message) {
+        if (message.type === 'prepareComparison') {
+          const key = String(prepared.length + 1);
+          prepared.push(key);
+          return key;
+        }
+        discarded.push(message.key);
+      }};
+    const document = {body:{},querySelector:() => null,querySelectorAll:selector =>
+      site.name === 'n11' && selector.includes('[id*="chat" i]') ? [assistantWidget] : [],
+      documentElement:{clientWidth:1280,append:host => {currentHost = host;}},
+      addEventListener(type,callback,capture) {
+        if (type === 'click') {
+          assert.equal(capture,true);
+          onPageClick = callback;
+        }
+      },
+      createElement(tag) {
+        const element = new Element(tag);
+        element.style = {setProperty(name,value) { this[name] = String(value); }};
+        element.getBoundingClientRect = () => {
+          if (tag !== 'button') return {left:838,top:12,right:1268,bottom:788,width:430,height:776};
+          const defaultSize = element.className.includes('restore-hepsiburada') ? 70 : 56;
+          const width = parseFloat(element.style.width) || defaultSize;
+          const height = parseFloat(element.style.height) || defaultSize;
+          const right = 1268 - parseFloat(element.style.right || '20px');
+          const bottom = 788 - (parseFloat(element.style.bottom) || 0);
+          return {left:right - width,top:bottom - height,width,height,right,bottom};
+        };
+        element.attributes = new Map();
+        element.setAttribute = (name,value) => element.attributes.set(name,value);
+        element.toggleAttribute = (name,enabled) => enabled
+          ? element.setAttribute(name,'') : element.attributes.delete(name);
+        element.focus = () => {focused = element;};
+        element.attachShadow = () => ({append:(...nodes) => {element.children.push(...nodes);}});
+        element.remove = () => {currentHost = null;};
+        if (tag === 'iframe') element.contentWindow = {};
+        return element;
+      }};
+    runInContext(source,createContext({chrome:{runtime},Compare,URL,location:url,document,
+      Sites:{...Sites,extract:() => ({productUrl:url.href,price:100})},
+      window:{innerWidth:1280,innerHeight:800,
+        addEventListener:(type,callback) => {if (type === 'message') onPanelMessage = callback;}},
+      getComputedStyle:() => ({visibility:'visible',opacity:'1',position:'fixed'}),
+      MutationObserver:class {observe() {}},setTimeout}));
+    const open = () => new Promise(resolve => onRuntimeMessage({type:'showComparison'},null,resolve));
+    const click = (...path) => {
+      onPageClick({composedPath:() => path,
+        preventDefault:() => assert.fail('Mağaza tıklaması iptal edildi.'),
+        stopPropagation:() => assert.fail('Mağaza tıklamasının yayılması engellendi.')});
+      path[0].onclick?.();
+    };
+    assert.equal(await open(),true);
+    const host = currentHost;
+    const [,frame,restore] = host.children;
+    assert.equal(restore.textContent,'Fiyat Listesi');
+    const frameUrl = frame.src;
+    const message = (type,options = {}) => onPanelMessage({source:frame.contentWindow,origin,data:{type},...options});
+    click({},host);
+    assert.equal(currentHost,host);
+    message('minimizePriceComparison',{origin:'https://example.invalid'});
+    assert.equal(host.attributes.has('data-fk-minimized'),false);
+    message('minimizePriceComparison');
+    assert.equal(host.attributes.has('data-fk-minimized'),true);
+    assert.equal(host.style.pointerEvents,'none');
+    assert.equal(frame.inert,true);
+    assert.equal(frame.tabIndex,-1);
+    assert.equal(restore.tabIndex,0);
+    assert.equal(document.documentElement.clientWidth - restore.getBoundingClientRect().right,32);
+    if (site.name === 'n11') {
+      assert.equal(restore.style.width,'60px');
+      assert.equal(restore.style.height,'58px');
+      const bubble = restore.getBoundingClientRect();
+      const anchor = assistant.getBoundingClientRect();
+      assert.equal(bubble.left + bubble.width / 2,anchor.left + anchor.width / 2);
+      assert.equal(anchor.top - bubble.bottom,8);
+    }
+    const target = site.name === 'n11'
+      ? {x:'350px',y:'651px',width:60,height:58}
+      : site.name === 'Hepsiburada'
+        ? {x:'340px',y:'706px',width:70,height:70}
+        : {x:'354px',y:'720px',width:56,height:56};
+    assert.equal(frame.style['--fk-restore-x'],target.x);
+    assert.equal(frame.style['--fk-restore-y'],target.y);
+    assert.equal(Number(frame.style['--fk-restore-scale-x']),target.width / 430);
+    assert.equal(Number(frame.style['--fk-restore-scale-y']),target.height / 776);
+    assert.equal(focused,restore);
+    click({});
+    assert.equal(currentHost,host);
+    click(restore,host);
+    assert.equal(host.attributes.has('data-fk-minimized'),false);
+    assert.equal(host.style.pointerEvents,'auto');
+    assert.equal(frame.inert,false);
+    assert.equal(focused,frame);
+    assert.equal(frame,host.children[1]);
+    assert.equal(frame.src,frameUrl);
+    message('minimizePriceComparison');
+    assert.equal(await open(),true);
+    assert.deepEqual(prepared,['1']);
+    assert.deepEqual(discarded,[]);
+    message('closePriceComparison',{source:{}});
+    assert.equal(currentHost,host);
+    message('closePriceComparison');
+    assert.equal(currentHost,null);
+    assert.deepEqual(discarded,['1']);
+    assert.equal(await open(),true);
+    const reopenedHost = currentHost;
+    assert.notEqual(reopenedHost,host);
+    const [,reopenedFrame,reopenedRestore] = reopenedHost.children;
+    const merchant = {onclick:() => {focused = merchant;}};
+    click(merchant);
+    assert.equal(focused,merchant);
+    assert.equal(currentHost,reopenedHost);
+    assert.equal(reopenedHost.attributes.has('data-fk-minimized'),true);
+    click(merchant);
+    assert.equal(currentHost,reopenedHost);
+    assert.equal(reopenedHost.attributes.has('data-fk-minimized'),true);
+    click(reopenedRestore,reopenedHost);
+    assert.equal(reopenedHost.attributes.has('data-fk-minimized'),false);
+    assert.equal(focused,reopenedFrame);
+    assert.equal(reopenedHost.children[1],reopenedFrame);
+    assert.deepEqual(prepared,['1','2']);
+    assert.deepEqual(discarded,['1']);
+  }
+});
+
+test('Panel başlığındaki küçültme ve kapatma kontrolleri ayrı mesaj gönderir', () => {
+  assert.equal(view()['#minimize'].hidden,true);
+  const messages = [];
+  const nodes = view({location:{search:'?panel=1'},window:{parent:{postMessage:message => messages.push(message.type)}}});
+  assert.equal(nodes['#minimize'].hidden,false);
+  assert.equal(nodes['#close'].hidden,false);
+  nodes['#minimize'].onclick();
+  nodes['#close'].onclick();
+  assert.deepEqual(messages,['minimizePriceComparison','closePriceComparison']);
+});
+
+test('Karşılaştırma düğmesi satın alma alanının genişliğine ve yazı tipine uyum sağlar', () => {
+  const source = readFileSync(new URL('../extension/content-script.js',import.meta.url),'utf8');
+  for (const site of Sites.all) {
+    const url = new URL('https://' + site.domain + (site.name === 'n11' ? '/urun/ornek-123' : '/ornek-p-123'));
+    let height = 44, fontSize = '16px', host, button, resize, anchor;
+    const inline = () => ({
+      setProperty(key,value) { this[key] = value; },
+      getPropertyValue(key) { return this[key] ?? ''; },
+      getPropertyPriority() { return ''; },
+      removeProperty(key) { delete this[key]; }
+    });
+    const cartLabel = {textContent:'Sepete Ekle',getClientRects:()=>[{}]};
+    const width = site.name === 'Trendyol' ? 220 : 420;
+    const cart = {tagName:'BUTTON',style:inline(),getClientRects:()=>[{}],getBoundingClientRect:()=>({height,width}),querySelectorAll:()=>[cartLabel],
+      closest:()=>null,matches:()=>true,insertAdjacentElement(when,element) { assert.equal(when,'afterend'); anchor=this; host=element; }};
+    const column = {style:inline()};
+    const now = {textContent:'Şimdi Al',style:inline(),getClientRects:()=>[{}],getBoundingClientRect:()=>({width:220})};
+    const favorite = {textContent:'Favoriler',getClientRects:()=>[{}],getBoundingClientRect:()=>({width:56})};
+    const trendyol = site.name === 'Trendyol';
+    const actions = {style:inline(),parentElement:column,getClientRects:()=>[{}],getBoundingClientRect:()=>({width:524}),
+      insertAdjacentElement(when,element) { assert.equal(when,'afterend'); anchor=this; host=element; }};
+    const buttons = {style:inline(),parentElement:actions,getClientRects:()=>[{}],
+      getBoundingClientRect:()=>({width:460}),children:[now,cart]};
+    actions.children = trendyol ? [buttons,favorite] : [cart];
+    cart.parentElement = trendyol ? buttons : actions;
+    const document = {body:{},querySelector:()=>null,querySelectorAll:()=>[cart],addEventListener() {},
+      createElement(tag) {
+        const element = {style:inline(),append(child) { this.child = child; },setAttribute() {},addEventListener() {},attachShadow:()=>({append() {}})};
+        if (tag === 'button') button = element;
+        return element;
+      }};
+    runInContext(source,createContext({chrome:{runtime:{onMessage:{addListener() {}}}},Compare,Sites,URL,location:url,document,
+      window:{addEventListener() {}},setTimeout,getComputedStyle:node => node === cartLabel
+        ? {fontFamily:'Example Sans',fontSize,fontWeight:'700',fontStyle:'normal',lineHeight:'20px',letterSpacing:'normal'}
+        : {display:node === actions || node === buttons ? 'flex' : 'block',flexDirection:'row',fontFamily:'Fallback'},
+      MutationObserver:class {observe() {}},
+      ResizeObserver:class {constructor(sync) { resize=sync; } observe() {}}}));
+    assert.equal(anchor,cart);
+    assert.equal(host.style.display,'flex');
+    assert.equal(cart.style.flex,trendyol ? '0 0 calc((100% - 16px) / 3)' : '1 1 0%');
+    assert.equal((trendyol ? buttons : actions).style.display,'flex');
+    assert.equal(now.style.flex,trendyol ? cart.style.flex : undefined);
+    assert.equal(actions.children.length,trendyol ? 2 : 1);
+    assert.equal(button.style.minHeight,'44px');
+    assert.equal(button.child.style.fontFamily,'Example Sans');
+    assert.equal(button.child.style.fontWeight,'700');
+    assert.equal(button.child.style.fontSize,trendyol ? 'min(16px,16px)' : '16px');
+    height=60;
+    fontSize='18px';
+    resize();
+    assert.equal(button.style.minHeight,'60px');
+    assert.equal(button.child.style.fontSize,trendyol ? 'min(18px,16px)' : '18px');
+  }
+});
+
 test('Mağaza HTML içindeki olay kodları ve aktif görsel istekleri ayrıştırmadan önce çıkarılır', () => {
   const html = '<meta property="og:image" content="https://example.invalid/photo.png">' +
     '<!-- <script type="application/ld+json">{"name":"Ignored"}</script> -->' +
@@ -87,6 +296,130 @@ test('Mağaza HTML içindeki olay kodları ve aktif görsel istekleri ayrıştı
   assert.match(parsed,/<meta property="og:image"/);
   assert.match(parsed,/<a href="\/urun\/ornek-123">Ürün<\/a>/);
   assert.match(parsed,/<script type="application\/ld\+json">\{"@type":"Product","name":"Atlas"\}<\/script>/);
+});
+
+test('Hepsiburada kısaltılmış ürün kaydını SKU ile bulur ve kampanyasız alt fiyatı kullanmaz', () => {
+  const sku = 'HBCV00003ZRY41';
+  const url = 'https://www.hepsiburada.com/ornek-p-' + sku;
+  const name = 'Altınyıldız Classics Erkek Gri Anti-pilling Standart Fit Dik Bato Yaka Soğuk Geçirmez Polar Sweatshirt';
+  const listing = {listingId:'polar-listing',merchantName:'ALTINYILDIZ CLASSICS',procurable:true,finalPriceOnSale:682.34,
+    campaignIds:[],campaigns:[],campaignText:null,discountRateOnDisplay:0,
+    minimumPrices:[{name:'10',value:579.99},{name:'30',value:579.99},{name:'non-segmented-price',value:579.99}]};
+  const product = {sku,listingId:listing.listingId,isInStock:true,merchant:{name:listing.merchantName},
+    prices:[{currency:0,value:682.34,formattedPrice:'682,34'}]};
+  const fragment = () => '<script>window.HERMES.YORUMLAR = Object.assign({}, {a:{\'STATE\': ' +
+    JSON.stringify({data:{selectedVariant:{sku,variantListing:[listing]}}}) + '}})</script>';
+  const metadata = {'@type':'WebPage','@graph':[{'@type':'Product',sku,name:name.split(' Soğuk')[0],
+    gtin:'8683689683966',brand:{name:'Altınyıldız Classics'},size:'XL',color:'Gri Melanj',
+    offers:{'@type':'Offer',url,price:'682.34',priceCurrency:'TRY',seller:{name:listing.merchantName}}}]};
+  const review = {'@type':'Review',itemReviewed:{'@type':'Product',sku,name,color:'Siyah',size:'S'}};
+  const doc = {
+    querySelector:selector => selector === 'h1' ? {textContent:name,getAttribute:()=>null} :
+      selector === 'script[id="reduxStore"]' ? {textContent:JSON.stringify({productState:{product},voltranState:{fragmentsMap:{a:{html:fragment()}}}})} : null,
+    querySelectorAll:selector => selector.startsWith('script') ? [metadata,review].map(value => ({textContent:JSON.stringify(value)})) :
+      selector.startsWith('.productDescriptionContent') ? [{textContent:'Ürün Kodu: 4A5221100016GMJ.'}] : []
+  };
+  const record = Sites.extract(doc,url);
+  assert.equal(record.price,682.34);
+  assert.equal(record.barcode,'08683689683966');
+  assert.equal(record.mpn,'4A5221100016GMJ');
+  assert.deepEqual(record.variantAttributes,{size:'xl',color:'gri melanj'});
+  assert.equal(record.sellerName,listing.merchantName);
+  const candidate = {...record,sourceSite:'n11',brand:'AC&Co / Altınyıldız Classics',mpn:null,model:null,barcode:null,gtin:null,
+    title:'AC&Co / Altınyıldız Classics Anti-Pilling Bato Yaka Erkek Polar Sweatshirt - Gri Melanj'};
+  assert.ok(Compare.sameClothingStyle(record,candidate));
+  assert.ok(Compare.sameClothingStyle(record,{...candidate,brand:record.brand}));
+  const unselected = {...candidate,title:'AC&Co / ' + record.title,
+    variantAttributes:{size:null,color:'gri'}};
+  assert.ok(Compare.sameClothingStyle(record,unselected));
+  assert.equal(Compare.possibleMatch(record,unselected),'XL bedenin fiyatı doğrulanamadı');
+  assert.equal(Compare.match(record,candidate),false);
+  assert.equal(Compare.possibleMatch(record,candidate),'Ürün kodu iki ilanda da doğrulanamadı');
+  assert.equal(Compare.possibleMatch(record,{...candidate,variantAttributes:{...candidate.variantAttributes,size:'3xl'}}),null);
+  listing.campaignIds.push('public-campaign');
+  assert.equal(Sites.extract(doc,url).price,579.99);
+});
+
+for (const sizeVerified of [true,false]) test(sizeVerified
+  ? 'n11 giyim teklifi istenen beden ve aynı ürün yönlendirmesi doğrulanınca sıralanır'
+  : 'Beden doğrulanamazsa n11 ilanı istenen beden bağlantısıyla olası eşleşmeye eklenir', async () => {
+  const key = 'comparison-ab12';
+  const title = 'Altınyıldız Classics Erkek Gri Melanj Dik Bato Yaka Polar Sweatshirt';
+  const candidate = 'https://www.n11.com/urun/gri-melanj-polar-sweatshirt-42709382';
+  const model = '4A5221100016GMJ';
+  const reference = {title,brand:'Altınyıldız Classics',mpn:model,model,category:'clothing',
+    variantAttributes:{color:'gri melanj',size:'xl'},price:682.34,currency:'TRY',
+    productUrl:'https://www.hepsiburada.com/ornek-p-HBCV00003ZRY41',sourceSite:'Hepsiburada'};
+  let followed = false;
+  const nodes = view({
+    location:{search:'?id=' + key},
+    chrome:{storage:{local:{get:async () => ({[key]:reference}),remove:async () => {}}}},
+    setTimeout:callback => callback(),
+    fetch:async (input,options) => {
+      const url = new URL(input);
+      if (url.pathname === '/recommend') return {ok:false};
+      if (url.searchParams.get('beden') === 'xl') {
+        assert.equal(options.redirect,'follow');
+        followed = true;
+        url.searchParams.set('magaza','altinyildizclassics');
+      }
+      return {url:url.href,ok:true,text:async () => url.href};
+    },
+    parseHtml(input) {
+      const url = new URL(input);
+      const product = {'@type':'Product',name:title,brand:'AC&Co / Altınyıldız Classics',mpn:model,color:'Gri Melanj',
+        ...(sizeVerified && url.searchParams.has('beden') ? {size:'XL'} : {}),
+        offers:{'@type':'Offer',price:533.99,priceCurrency:'TRY',seller:{name:'AltınyıldızClassics'}}};
+      return {querySelector:() => null, querySelectorAll:selector => {
+        if (url.hostname !== 'www.n11.com') return [];
+        if (url.pathname === '/arama' && selector === 'a[href]') return [{getAttribute:() => candidate}];
+        if (url.pathname === new URL(candidate).pathname && selector.startsWith('script')) return [{textContent:JSON.stringify(product)}];
+        return [];
+      }};
+    }
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(followed);
+  if (sizeVerified) assert.equal(nodes['#offers'].children[0].dataset.site,'n11');
+  else {
+    const card = nodes['#possible-offers'].children[0];
+    assert.equal(card.dataset.site,'n11');
+    const link = card.children[1].children.find(node => node.tagName === 'a');
+    assert.equal(new URL(link.href).searchParams.get('beden'),'xl');
+    assert.doesNotMatch(card.children[1].children.map(node => node.textContent).join(' '),/533/);
+  }
+});
+
+test('Giyim aramasında aynı tür öne alınır ve başlıktaki gerçek renk tonu korunur', () => {
+  const site = Sites.siteOf(new URL('https://www.n11.com'));
+  const exact = 'https://www.n11.com/urun/altinyildiz-gri-melanj-polar-sweatshirt-123';
+  const hoodie = 'https://www.n11.com/urun/altinyildiz-siyah-polar-sweatshirt-234';
+  const other = 'https://www.n11.com/urun/altinyildiz-gri-melanj-gomlek-345';
+  const title = 'Altınyıldız Gri Melanj Polar Sweatshirt';
+  const reference = {category:'clothing',title,brand:'Altınyıldız',variantAttributes:{color:'gri melanj',size:'xl'}};
+  const searchDoc = {querySelectorAll:selector => selector === 'a[href]'
+    ? [other,hoodie,exact].map(url => ({getAttribute:() => url})) : []};
+  assert.deepEqual(Sites.links(searchDoc,site,reference,{searchResults:true}),[exact,hoodie]);
+  const doc = {querySelector:() => null,querySelectorAll:selector => selector.startsWith('script')
+    ? [{textContent:JSON.stringify({'@type':'Product',name:title,color:'Gri',size:'XL'})}] : []};
+  assert.deepEqual(Sites.extract(doc,exact).variantAttributes,{size:'xl',color:'gri melanj'});
+});
+
+test('n11 beden doğrulaması aynı ürünün sayfa ve JSON-LD başlıklarını birlikte kullanır', () => {
+  const title = 'Altınyıldız Classics Polar Sweatshirt Gri Melanj';
+  const url = 'https://www.n11.com/urun/gri-melanj-polar-sweatshirt-42709382?beden=l';
+  const read = (pageSize,productSize) => {
+    const fullTitle = size => title + ' ' + size + ' Fiyatları ve Özellikleri';
+    const product = {'@type':'Product',name:fullTitle(productSize),color:'Gri Melanj',
+      offers:{'@type':'Offer',price:533.99,priceCurrency:'TRY'}};
+    const doc = {querySelector:selector => selector === 'h1' ? {textContent:title,getAttribute:()=>null} :
+      selector === 'title' ? {textContent:fullTitle(pageSize),getAttribute:()=>null} : null,
+      querySelectorAll:selector => selector.startsWith('script') ? [{textContent:JSON.stringify(product)}] : []};
+    return Sites.extract(doc,url,{verifySize:true});
+  };
+  assert.equal(read('L','L').variantAttributes.size,'l');
+  assert.equal(read('L','XL').variantAttributes.size,null);
+  assert.equal(read('3XL','3XL').variantAttributes.size,'3xl');
 });
 
 test('Hepsiburada herkese açık sepet fiyatını yalnız aynı SKU ve satıcı teklifinde sıralar', () => {
@@ -221,27 +554,29 @@ for (const kind of ['phone','nearby','care','general','clothing']) test(kind ===
     'www.hepsiburada.com': '/atlas-m1-p-HB123',
     'www.trendyol.com': '/atlas-m1-p-123'
   };
-  const payload = {'@type':'Product',size:clothing ? '38' : undefined,name:clothing ? 'Atlas M1 Saten Abiye Lacivert' : care ? 'Atlas Klasik Bakım Şampuan 400 ml 1 adet' : general ? 'Atlas M1 Su Isıtıcısı 2200 W Siyah' : 'Atlas Telefon M1 128 GB Siyah',brand:'Atlas',mpn:'M1',image:'https://images.example.invalid/atlas.png',
+  const payload = {'@type':'Product',size:clothing ? '38' : undefined,name:clothing ? 'Atlas M1 Saten Abiye Lacivert' : care ? 'Atlas Klasik Bakım Şampuan 400 ml 1 adet' : general ? 'Atlas M1 Su Isıtıcısı 1,7 L 2200 W Siyah' : 'Atlas Telefon M1 128 GB Siyah',brand:'Atlas',mpn:'M1',image:'https://images.example.invalid/atlas.png',
     aggregateRating:{ratingValue:4.7,ratingCount:21},offers:{'@type':'Offer',price:1100,priceCurrency:'TRY'}};
   const reference = {title:payload.name,brand:'Atlas',model:'M1',mpn:'M1',barcode:'4006381333931',category:clothing ? 'clothing' : care ? 'care' : general ? 'general' : 'phone',price:1200,currency:'TRY',
     sellerQuotes:[{sellerName:'Satıcı A',price:1050,currency:'TRY',productUrl:'https://www.hepsiburada.com/atlas-m1-p-HB987'},
       {sellerName:'Satıcı B',price:1080,currency:'TRY',productUrl:'https://www.hepsiburada.com/atlas-m1-p-HB987'}].slice(nearby ? 1 : 0),
     productUrl:'https://www.hepsiburada.com/atlas-m1-p-HB987',sourceSite:'Hepsiburada',
-    collectedAt:new Date().toISOString(),variantAttributes:clothing ? {size:'38',color:'lacivert'} : care ? {type:'sampuan',amount:'400ml',pack:'1'} : general ? {color:'siyah',specifications:'2200w'} : {storage:'128gb',color:'siyah',ram:null}};
+    collectedAt:new Date().toISOString(),variantAttributes:clothing ? {size:'38',color:'lacivert'} : care ? {type:'sampuan',amount:'400ml',pack:'1'} : general ? {color:'siyah',specifications:'1700ml 2200w'} : {storage:'128gb',color:'siyah',ram:null}};
   if (care) {
     for (let i = 0; i < 5; i++) reference.sellerQuotes.push({sellerName:'Hepsiburada Satıcısı '+i,price:1101+i,currency:'TRY',productUrl:reference.productUrl});
   }
   const fetches = [];
-  let sent, tampered = false;
+  let sent, tampered = false, offline = false;
   const key = 'comparison-aabb';
   const nodes = view({
     location:{search:'?id=' + key},
+    CompareRecommendationEndpoint:'https://recommend.example.invalid/recommend',
     chrome:{storage:{local:{get:async () => ({[key]:reference}),remove:async () => {}}}},
     setTimeout:callback => callback(),
     fetch:async (input,options) => {
       const url = new URL(input);
       if (url.pathname === '/recommend') {
-        assert.equal(url.protocol,'https:');
+        if (offline) throw new TypeError('Failed to fetch');
+        assert.equal(url.href,'https://recommend.example.invalid/recommend');
         sent = JSON.parse(options.body);
         return {ok:true,json:async () => ({id:'T1',facts:[{field:'price',value:tampered ? 1 : sent[0].price,scale:null}],missingData:true})};
       }
@@ -256,7 +591,7 @@ for (const kind of ['phone','nearby','care','general','clothing']) test(kind ===
           querySelector:() => null,
           querySelectorAll:selector => selector === 'a[href]'
             ? [{getAttribute:() => sources[url.hostname]}]
-            : selector.startsWith('script') ? [{textContent:JSON.stringify(url.hostname === 'www.n11.com' ? {...payload,name:nearby ? 'Atlas Telefon M1 128 GB Beyaz' : payload.name,
+            : selector.startsWith('script') ? [{textContent:JSON.stringify(url.hostname === 'www.n11.com' ? {...payload,name:nearby ? 'Atlas Telefon M1 128 GB Beyaz' : general ? payload.name.replace('1,7 L','1700 ml') : payload.name,
                 offers:nearby || allMarkets ? {...payload.offers,price:999} : null} :
                 care && url.hostname === 'www.trendyol.com' ? {...payload,offers:{...payload.offers,price:1020}} : payload)}] : []
         };
@@ -289,6 +624,7 @@ for (const kind of ['phone','nearby','care','general','clothing']) test(kind ===
   if (allMarkets) assert.ok(['n11','Hepsiburada','Trendyol'].every(site => nodes['#offers'].children.some(row => row.children[1].children[0].textContent.startsWith(site))));
   assert.equal(image.children[0].src,payload.image);
   const labels = information.children.map(node => node.textContent);
+  assert.ok(labels.every(label => !/^(Varyant ·|Fiyat kaynağı )/.test(label)));
   for (const label of ['Satıcı puanı','Ürün puanı','Değerlendirme sayısı']) {
     assert.ok(labels.some(text => text.startsWith(label)));
   }
@@ -308,6 +644,11 @@ for (const kind of ['phone','nearby','care','general','clothing']) test(kind ===
     tampered = true;
     await nodes['#recommend'].onclick();
     assert.match(nodes['#recommendation-message'].textContent,/doğrulanamadı/);
+    assert.equal(nodes['#recommend'].hidden,false);
+    assert.equal(badges().length,0);
+    offline = true;
+    await nodes['#recommend'].onclick();
+    assert.match(nodes['#recommendation-message'].textContent,/alınamadı/);
     assert.equal(nodes['#recommend'].hidden,false);
     assert.equal(badges().length,0);
   }

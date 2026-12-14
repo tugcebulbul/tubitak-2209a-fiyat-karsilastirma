@@ -10,6 +10,7 @@ import { pairs } from './fixtures.mjs';
 import {normalizeLlmKey} from '../server/llm-key.mjs';
 import {buildRecommendation} from '../server/llm-recommendation.mjs';
 
+
 test('Aynı başlığı taşıyan başka ürünün yapılandırılmış fiyatı ve satıcısı kullanılmaz', () => {
   const url = 'https://www.trendyol.com/atlas/m1-p-123';
   const title = 'Atlas M1 Telefon 128 GB Siyah';
@@ -44,6 +45,65 @@ test('Genel kategorilerde model, başlık ölçüsü ve paket varyantı', () => 
   const coffee = item('Atlas','Atlas Tam Yağlı Kavrulmuş Çekirdek Kahve 1 kg',null,{pack:'1'});
   assert.ok(!Compare.match(coffee,{...coffee,variantAttributes:{pack:'2'}}));
   assert.ok(Compare.match(coffee,{...coffee,title:'Atlas Kavrulmuş Çekirdek Kahve Tam Yağlı 1 kg'}));
+});
+
+test('Üç pazaryerinden okunan mutfak aleti, monitör ve kahve ilanlarında varyant ayrımı korunur', () => {
+  const pages = [
+    'https://www.trendyol.com/atlas/ornek-p-123',
+    'https://www.hepsiburada.com/ornek-p-HB123',
+    'https://www.n11.com/urun/ornek-123'
+  ];
+  function read(name,mpn,url,additionalProperty = []) {
+    const product = {'@type':'Product',name,brand:'Atlas',mpn,additionalProperty};
+    return Sites.extract({querySelector:() => null,
+      querySelectorAll:selector => selector.startsWith('script') ? [{textContent:JSON.stringify(product)}] : []},url);
+  }
+  for (const [index,url] of pages.entries()) {
+    const other = pages[(index + 1) % pages.length];
+    const kettle = read('Atlas KL100 Çelik Su Isıtıcısı 1,7 L 2200 W Siyah','KL100',url);
+    const same = read('Atlas KL100 Çelik Su Isıtıcısı 1700 ml 2200 Watt Siyah','KL100',other);
+    const smaller = read('Atlas KL100 Çelik Su Isıtıcısı 1,5 L 2200 W Siyah','KL100',other);
+    assert.equal(kettle.category,'general');
+    assert.equal(kettle.variantAttributes.specifications,'1700ml 2200w');
+    assert.ok(Compare.match(kettle,same));
+    assert.ok(!Compare.match(kettle,smaller));
+
+    const monitor = read('Atlas AM24 24 inç 144 Hz Monitör 1920x1080','AM24',url);
+    const monitorOffer = (name,resolution) => read(name,'AM24',other,[{name:'Ekran Çözünürlüğü',value:resolution}]);
+    assert.equal(monitor.variantAttributes.resolution,'1920x1080');
+    assert.ok(Compare.match(monitor,monitorOffer('Atlas AM24 24 inc 144 Hz Monitör 1920 x 1080','1920 × 1080')));
+    assert.ok(!Compare.match(monitor,monitorOffer('Atlas AM24 24 inç 165 Hz Monitör 1920x1080','1920x1080')));
+    assert.ok(!Compare.match(monitor,monitorOffer('Atlas AM24 24 inç 144 Hz Monitör 2560x1440','2560x1440')));
+
+    const coffee = read('Atlas CF500 Kavrulmuş Çekirdek Kahve 2x500g','CF500',url);
+    assert.equal(coffee.variantAttributes.pack,'2');
+    assert.equal(coffee.variantAttributes.specifications,'500g');
+    assert.ok(Compare.match(coffee,read('Atlas CF500 Kavrulmuş Çekirdek Kahve 500g x 2','CF500',other)));
+    assert.ok(!Compare.match(coffee,read('Atlas CF500 Kavrulmuş Çekirdek Kahve 1 kg','CF500',other)));
+  }
+});
+
+test('Perde LED ilanlarında eşdeğer ölçüler tanınır ve farklı askı, renk veya LED sayısı ayrılır', () => {
+  const read = (name,url) => Sites.extract({querySelector:() => null,
+    querySelectorAll:selector => selector.startsWith('script') ? [{textContent:JSON.stringify(
+      {'@type':'Product',name,brand:'Unichrome'}
+    )}] : []},url);
+  const trendyol = 'https://www.trendyol.com/unichrome/duz-aski-p-1055637550';
+  const n11 = 'https://www.n11.com/urun/unichrome-perde-led-123';
+  const title = 'Unichrome 300 Ledli 10 Sarkıt Perde Led Işık Yılbaşı Oda Dekorasyon 8 Fonksiyon, Kumandalı, 3x3 Mt, Düz Askı';
+  const reordered = 'Unichrome Kumandalı 8 Ayrı Moda Sahip 300x300 cm Perde LED 10 Saçaklı 300 Led Düz Kanca';
+  const base = read(title + ' Gün Işığı',trendyol);
+  const candidate = name => read(name,n11);
+  assert.equal(base.category,'general');
+  assert.equal(base.variantAttributes.ledDimensions,'3000x3000 mm');
+  assert.ok(Compare.match(base,candidate(reordered + ' Gün Işığı')));
+  assert.ok(!Compare.match(base,candidate(reordered.replace('Düz Kanca','Kalp Askı') + ' Gün Işığı')));
+  assert.ok(!Compare.match(base,candidate(reordered.replace('300x300','300x200') + ' Gün Işığı')));
+  assert.ok(!Compare.match(base,candidate(reordered.replace('300 Led','200 Led') + ' Gün Işığı')));
+  assert.ok(!Compare.match(base,candidate(reordered + ' Soğuk Beyaz')));
+  assert.ok(!Compare.match(read(title,trendyol),candidate(reordered)));
+  assert.equal(Compare.possibleMatch(read(title,trendyol),candidate(reordered)),
+    'Işık rengi veya ürün kimliği tam doğrulanamadı');
 });
 
 test('Türkçe fiyat ve geçerli GTIN kontrolü', () => {
@@ -354,7 +414,7 @@ test('LLM anahtarında kopyalanan tırnak ve görünmez karakterler düzeltilir'
 for (const apiKey of ['', 'sk-geçersiz']) test('Yerel servis geçersiz veya eksik anahtarı doğru bildirir (' + Boolean(apiKey) + ')', {timeout:6000}, async () => {
   const entry = new URL('../server/server.mjs',import.meta.url);
   const service = fork(entry, {silent:true,env:{...process.env,LLM_API_KEY:apiKey,OPENAI_API_KEY:'',COMPARE_PORT:'0',
-    COMPARE_TLS_KEY:'',COMPARE_TLS_CERT:'',COMPARE_EXTENSION_ORIGIN:''}});
+    PORT:'0',COMPARE_HOSTED:'0',COMPARE_TLS_KEY:'',COMPARE_TLS_CERT:'',COMPARE_EXTENSION_ORIGIN:''}});
   try {
     const start = await new Promise((resolve,reject) => {
       service.once('error',reject);

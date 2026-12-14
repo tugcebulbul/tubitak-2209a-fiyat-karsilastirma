@@ -16,7 +16,7 @@
     "https://www.trendyol.com/*", "https://trendyol.com/*",
     "https://www.hepsiburada.com/*", "https://hepsiburada.com/*",
     "https://www.n11.com/*", "https://n11.com/*",
-    "https://127.0.0.1/*"
+    "https://127.0.0.1/*", "https://tubitak-fiyat-oneri.onrender.com/*"
   ],
   "action": {
     "default_popup": "popup.html",

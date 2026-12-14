@@ -14,7 +14,10 @@
           <img src="icons/icon48.png" alt="" width="24" height="24" class="brand-icon">
           <h1>Fiyatları Karşılaştır</h1>
         </div>
-        <button id="close" class="close" type="button" hidden>Kapat <span aria-hidden="true">×</span></button>
+        <div class="panel-actions">
+          <button id="minimize" class="panel-control" type="button" title="Küçült" aria-label="Küçült" hidden><span aria-hidden="true">−</span></button>
+          <button id="close" class="panel-control" type="button" title="Kapat" aria-label="Kapat" hidden><span aria-hidden="true">×</span></button>
+        </div>
       </div>
       <p id="reference"></p>
       <p id="markets" aria-live="polite"></p>
@@ -47,6 +50,7 @@
   <script src="adapters/n11.js"></script>
   <script src="sites.js"></script>
   <script src="catalog-html.js"></script>
+  <script src="recommendation-config.js"></script>
   <script src="results.js"></script>
 </body>
 </html>

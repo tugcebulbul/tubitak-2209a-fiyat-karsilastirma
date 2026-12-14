@@ -235,7 +235,7 @@ aside {
   font-weight: 600;
 }
 
-.variant-line,
+.possible-reason,
 .seller-line {
   font-size: 0.8rem;
   color: #334155;
@@ -260,13 +260,6 @@ aside {
   border-radius: 6px;
   padding: 2px 7px;
   margin: 4px 4px 0 0;
-}
-
-.source-meta {
-  display: block;
-  margin-top: 6px;
-  font-size: 0.71rem;
-  color: #64748b;
 }
 
 .disclaimer {
@@ -313,21 +306,31 @@ button:disabled {
   cursor: wait;
 }
 
-.close,
+.panel-control,
 .secondary {
   background: #eef2f7;
   color: #1e3a8a;
 }
 
-.close:hover:not(:disabled),
+.panel-control:hover:not(:disabled),
 .secondary:hover:not(:disabled) {
   background: #e2e8f0;
 }
 
-.close {
-  white-space: nowrap;
-  padding: 6px 10px;
-  font-size: 0.82rem;
+.panel-actions {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 4px;
+}
+
+.panel-control {
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  padding: 0;
+  font-size: 1.28rem;
+  line-height: 1;
 }
 
 .ai-reason {

@@ -7,6 +7,8 @@ if (embedded) {
   const dismiss = () => window.parent.postMessage({type:'closePriceComparison'}, '*');
   $('#close').hidden = false;
   $('#close').onclick = dismiss;
+  $('#minimize').hidden = false;
+  $('#minimize').onclick = () => window.parent.postMessage({type:'minimizePriceComparison'}, '*');
   document.addEventListener('keydown', event => { if (event.key === 'Escape') dismiss(); });
 }
 const TRY = new Intl.NumberFormat('tr-TR', {style:'currency', currency:'TRY'});
@@ -108,7 +110,10 @@ function addRecord(record, discovery = 'Mağaza araması', sourcePage = record.p
   const possibleReason = Compare.possibleMatch(reference,record);
   if (possibleReason) {
     const key = Compare.offerId(record);
-    if (!possibleOffers.has(key)) possibleOffers.set(key,{record,reason:possibleReason});
+    const size = Compare.clean(Sites.sizeParameter(new URL(record.productUrl)));
+    if (!possibleOffers.has(key) || (record.category === 'clothing' && size && size === Compare.clean(reference.variantAttributes?.size))) {
+      possibleOffers.set(key,{record,reason:possibleReason});
+    }
   }
   record.discovery = discovery;
   record.sourcePage = sourcePage;
@@ -199,16 +204,12 @@ function renderCard(list, offer, possibleReason = null) {
     const warranty = Compare.clean(offer.title).match(/\b(ithalatci garantili|apple turkiye garantili|distributor garantili)\b/)?.[0];
     if (warranty) add(left,'p',{'ithalatci garantili':'İthalatçı garantili','apple turkiye garantili':'Apple Türkiye garantili','distributor garantili':'Distribütör garantili'}[warranty],'eyeline warranty');
     link(left, offer.productUrl, offer.title);
-    if (possibleReason) add(left,'p',possibleReason + '.','variant-line');
+    if (possibleReason) add(left,'p',possibleReason + '.','possible-reason');
     else add(left, 'strong', offer.currency === 'TRY' && Compare.price(offer.price) ? TRY.format(offer.price) : 'Fiyat · Bilgi mevcut değil', 'price');
-    const variant = Object.values(offer.variantAttributes ?? {}).filter(Boolean);
-    add(left,'p','Varyant · ' + (variant.join(' / ') || 'Bilgi mevcut değil'), 'variant-line');
     add(left, 'p', 'Satıcı · ' + (offer.sellerName ?? 'Bilgi mevcut değil'), 'seller-line');
     add(left, 'p', 'Satıcı puanı · ' + rating(offer.sellerRating), 'metric-line');
     add(left, 'p', 'Ürün puanı · ' + rating(offer.productRating), 'metric-line');
     add(left, 'p', 'Değerlendirme sayısı · ' + (offer.reviewCount ?? 'Bilgi mevcut değil'), 'metric-line');
-    if (!possibleReason) add(left, 'small', 'Fiyat kaynağı ' + (offer.fieldSource?.price ?? 'Bilgi mevcut değil') +
-      ' · ' + new Date(offer.collectedAt).toLocaleString('tr-TR'), 'source-meta');
 
 }
 async function getDoc(url, deadline = Infinity) {
@@ -219,16 +220,19 @@ async function getDoc(url, deadline = Infinity) {
   const entry = {url,startedAt:Date.now()};
   audit.requests.push(entry);
   const requested = new URL(url);
-  const trendyolProduct = Sites.sameProductPage(requested,requested) && Sites.siteOf(requested).name === 'Trendyol';
+  const market = Sites.siteOf(requested)?.name;
+  const product = Sites.sameProductPage(requested,requested);
+  const followProductVariant = product && (market === 'Trendyol' ||
+    (market === 'n11' && requested.searchParams.has('beden')));
   let response;
-  try { response = await fetch(url,{credentials:'omit',redirect:trendyolProduct ? 'follow' : 'error',cache:'no-store',signal:AbortSignal.timeout(Math.min(4500,remaining))}); }
+  try { response = await fetch(url,{credentials:'omit',redirect:followProductVariant ? 'follow' : 'error',cache:'no-store',signal:AbortSignal.timeout(Math.min(4500,remaining))}); }
   catch (error) {
     entry.error = error.name === 'TimeoutError' ? 'Zaman aşımı' : 'Ağ hatası';
     throw error;
   } finally { entry.durationMs = Date.now() - entry.startedAt; }
   const finalUrl = response.url ? new URL(response.url) : requested;
-  if (trendyolProduct && (!Sites.sameProductPage(requested,finalUrl) ||
-      ['merchantId','v','beden','size','variant','variantId','renk'].some(key => requested.searchParams.has(key) &&
+  if (followProductVariant && (!Sites.sameProductPage(requested,finalUrl) ||
+      ['merchantId','magaza','v','beden','size','numara','variant','variantId','renk'].some(key => requested.searchParams.has(key) &&
         requested.searchParams.get(key) !== finalUrl.searchParams.get(key)))) {
     entry.error = 'Yönlendirmede ürün, satıcı veya varyant değişti';
     throw new Error(entry.error);
@@ -311,9 +315,20 @@ function featureQuery(product, title, model) {
     const series = Compare.careIdentity(title).split(' ').slice(0,8).join(' ');
     const amount = variant.amount?.replace(/(ml|g)$/i,' $1');
     const count = variant.pack ? variant.pack + ' adet' : null;
-    return [series || label,'şampuan',amount,count].filter(Boolean).join(' ');
+    return [series || label,variant.type === 'sampuan' ? 'şampuan' : variant.type,amount,count].filter(Boolean).join(' ');
   }
-  return [label,variant.size,variant.color,variant.capacity,variant.dimensions,variant.specifications,
+  if (product.category === 'clothing' && !model) {
+    const words = Compare.clothingName(product)
+      .replace(/\b(?:anti pilling|tuylenme yapmayan|soguk gecirmez|standart fit)\b/g,' ')
+      .split(/\s+/).filter(Boolean).slice(-7);
+    return [product.brand,...words,variant.color,variant.size].filter(Boolean).join(' ').slice(0,160);
+  }
+  if (variant.ledCount && variant.ledDimensions) {
+    const dimensions = variant.ledDimensions.split(' ')[0].split('x').map(value => Number(value) / 1000).join('x');
+    return [product.brand,variant.ledCount + ' LED perde',dimensions + ' m',
+      variant.ledMount && variant.ledMount + ' askı'].filter(Boolean).join(' ');
+  }
+  return [label,variant.size,variant.color,variant.capacity,variant.dimensions,variant.resolution,variant.specifications,
     variant.pack ? variant.pack + ' adet' : null].filter(Boolean).join(' ').slice(0,160);
 }
 async function search(site, query, deadline) {
@@ -335,12 +350,13 @@ async function search(site, query, deadline) {
       ? query + ' ' + attributes.color : null;
     const queries = new Map();
     const shoe = reference.category === 'shoe';
+    const clothingQuery = reference.category === 'clothing' && featureQuery(reference,query,null);
     const careQuery = reference.category === 'care' && [Compare.careIdentity(query,false).split(' ').slice(0,4).join(' '),
       attributes.type === 'sampuan' ? 'şampuan' : attributes.type,attributes.amount?.replace(/(ml|g)$/i,' $1'),
       Number(attributes.pack) > 1 ? attributes.pack + ' adet' : null].filter(Boolean).join(' ');
     for (const term of [barcode,reference.mpn,shoeModel,model && [reference.brand,model].filter(Boolean).join(' '),
       shoe && seriesLabel, shoe && query, shoe && series && [seriesLabel,attributes.color].filter(Boolean).join(' '),
-      careQuery,categoryQuery,seriesQuery,coloredQuery,query]) {
+      careQuery,clothingQuery,categoryQuery,seriesQuery,coloredQuery,query]) {
       if (term && !queries.has(Compare.clean(term))) queries.set(Compare.clean(term),term);
     }
     const searchUrl = term => 'https://' + site.domain + site.path + encodeURIComponent(term);
@@ -375,6 +391,8 @@ async function search(site, query, deadline) {
           const candidateShoeModel = Compare.shoeCode(record);
           const sameShoe = shoeModel && shoeModel === candidateShoeModel || Compare.sameNamedShoe(reference,record);
           const shoeSize = sameShoe ? attributes.size : null;
+          const clothingSize = Compare.sameClothingStyle(reference,record) ? attributes.size : null;
+          const targetSize = shoeSize ?? clothingSize;
           const checkPhoneColor = site.name === 'n11' && selectedColor && record?.category === 'phone' &&
             Compare.colorName(record.variantAttributes.color) !== Compare.colorName(selectedColor) &&
             Compare.iphoneFamily(record.title) === Compare.iphoneFamily(reference.title) &&
@@ -390,15 +408,15 @@ async function search(site, query, deadline) {
             });
             for (const alternate of alternates) pending.add(alternate);
           }
-          if (checkPhoneColor || (shoeSize && record.variantAttributes.size !== shoeSize)) {
+          if (checkPhoneColor || (targetSize && record.variantAttributes.size !== targetSize)) {
             const option = Sites.links(doc,site,reference).find(input => {
               const variant = new URL(input), original = new URL(candidate);
               if (!Sites.sameProductPage(variant,original)) return false;
               if (checkPhoneColor) return Compare.colorName(variant.searchParams.get('renk')) === Compare.colorName(selectedColor);
               const size = Sites.sizeParameter(variant);
-              return size && Compare.clean(size) === Compare.clean(shoeSize);
+              return size && Compare.clean(size) === Compare.clean(targetSize);
             });
-            let target = option ?? (shoeSize ? Sites.hepsiburadaSizeLink(doc,candidate,shoeSize) : null);
+            let target = option ?? (targetSize ? Sites.hepsiburadaSizeLink(doc,candidate,targetSize) : null);
             if (!target && checkPhoneColor && phoneFamily) {
               const url = new URL(candidate);
               if (Compare.colorName(url.searchParams.get('renk')) !== Compare.colorName(selectedColor)) {
@@ -406,13 +424,14 @@ async function search(site, query, deadline) {
                 target = url.href;
               }
             }
-            if (!target && shoeSize && (site.name === 'Trendyol' || site.name === 'n11')) {
+            if (!target && targetSize && (site.name === 'Trendyol' || site.name === 'n11')) {
               const url = new URL(candidate);
               const currentSize = Sites.sizeParameter(url);
-              if (!currentSize || Compare.clean(currentSize) !== Compare.clean(shoeSize)) {
+              if (!currentSize || Compare.clean(currentSize) !== Compare.clean(targetSize)) {
                 for (const key of ['v','beden','size','numara','variant','variantId']) url.searchParams.delete(key);
-                const sizeKey = site.name === 'Trendyol' ? 'v' : 'numara';
-                url.searchParams.set(sizeKey,shoeSize.replace(' ',site.name === 'Trendyol' ? '.' : '-'));
+                const sizeKey = site.name === 'Trendyol' ? 'v' : clothingSize ? 'beden' : 'numara';
+                url.searchParams.set(sizeKey,site.name === 'Trendyol' && clothingSize ? targetSize.toUpperCase()
+                  : targetSize.replace(' ',site.name === 'Trendyol' ? '.' : '-'));
                 target = url.href;
               }
             }
@@ -422,7 +441,7 @@ async function search(site, query, deadline) {
               checked.add(target);
               pending.delete(target);
               run.candidateUrls.push(target);
-              const exact = extractFetched(await getDoc(target, deadline),target,{reference,verifySize:!option,verifyColor:Boolean(checkPhoneColor)});
+              const exact = extractFetched(await getDoc(target, deadline),target,{reference,verifySize:!option || Boolean(clothingSize),verifyColor:Boolean(checkPhoneColor)});
               if (exact) { addRecord(exact,'Mağaza araması',target); count++; run.detailsRead++; render(); }
               else {
                 incomplete = true;
@@ -645,34 +664,44 @@ async function start() {
       const state = marketStatus.get(name);
       return name + ' · ' + count + ' aday okundu · ' + (state === 'Veri erişimi sınırlı' ? 'erişim reddedildi' : state.toLocaleLowerCase('tr'));
     }).join(' | ') + '.' : '';
+    const possibleNote = $('#possible-offers').children.length ? ' Olası eşleşmeleri aşağıda görebilirsiniz.' : '';
     status((reference.sourceSite === 'Trendyol' && !Compare.price(reference.price)
       ? 'Açık Trendyol ilanının satın alma fiyatı doğrulanamadı.'
       : total === 5 ? (searchNote ? 'En ucuz beş doğrulanmış teklif gösteriliyor.' : '') : total === 1 && recommendationShortlist[0]?.isReference ? 'Yalnızca açık sayfanın fiyatı doğrulandı. Alternatif teklif bulunamadı.'
       : total ? 'Aynı varyant için ' + total + ' fiyat doğrulandı.' :
-      'Aynı ürün ve varyant için fiyatı doğrulanan teklif bulunamadı.') + searchNote);
+      'Aynı ürün ve varyant için fiyatı doğrulanan teklif bulunamadı.') + possibleNote + searchNote);
 }
 const recommendButton = $('#recommend');
+function showRecommendation(result) {
+  for (const row of $('#offers').children) {
+    const body = row.lastElementChild;
+    const heading = body?.querySelector('.eyeline');
+    row.classList?.remove?.('ai-picked');
+    heading?.querySelector('.ai-badge')?.remove();
+    body?.querySelector('.ai-reason')?.remove();
+    if (result && row.dataset.offerId === result.id) {
+      row.classList?.add?.('ai-picked');
+      add(heading,'span','AI Önerisi','ai-badge');
+      add(body,'p',result.detail + (result.missing.length ? '. Eksik bilgiler: ' + result.missing.join(', ') : ''),'ai-reason');
+    }
+  }
+}
 async function runRecommendation() {
   if (recommendationShortlist.length < 2 || recommendButton.disabled) return;
   const message = $('#recommendation-message');
   const payload = Compare.recommendationPayload(recommendationShortlist);
   recommendButton.disabled = true;
   recommendButton.hidden = true;
-  for (const row of $('#offers').children) {
-    row.classList?.remove?.('ai-picked');
-    row.lastElementChild?.querySelector('.eyeline')?.querySelector('.ai-badge')?.remove();
-    row.lastElementChild?.querySelector('.ai-reason')?.remove();
-  }
-  message.textContent = 'Teklifler yapay zekâ ile değerlendiriliyor…';
+  showRecommendation(null);
+  message.textContent = 'Yapay zekâ önerisi hazırlanıyor…';
   try {
-    const response = await fetch('https://127.0.0.1:8787/recommend',{
-      method:'POST',credentials:'omit',redirect:'error',signal:AbortSignal.timeout(32000),
+    const response = await fetch(globalThis.CompareRecommendationEndpoint ?? 'https://127.0.0.1:8787/recommend',{
+      method:'POST',credentials:'omit',redirect:'error',signal:AbortSignal.timeout(110000),
       headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)
     });
     if (!response.ok) {
-      const err = await response.json().catch(() => null);
       audit.recommendation = 'Öneri servisi HTTP ' + response.status;
-      message.textContent = err?.error ?? 'Öneri alınamadı (HTTP ' + response.status + ').';
+      message.textContent = 'Yapay zekâ önerisi şu anda alınamadı.';
       return;
     }
     const result = Compare.recommendation(await response.json(),payload);
@@ -681,18 +710,11 @@ async function runRecommendation() {
       message.textContent = 'Öneri kaynak tekliflerle doğrulanamadı.';
       return;
     }
-    for (const row of $('#offers').children) {
-      if (row.dataset.offerId === result.id) {
-        const body = row.lastElementChild;
-        row.classList?.add?.('ai-picked');
-        add(body.querySelector('.eyeline'),'span','AI Önerisi','ai-badge');
-        add(body,'p',result.detail + (result.missing.length ? '. Eksik bilgiler: ' + result.missing.join(', ') : ''),'ai-reason');
-      }
-    }
+    showRecommendation(result);
     message.textContent = '';
   } catch {
-    audit.recommendation = "Servis hatası";
-    message.textContent = 'Öneri servisine erişilemedi. Güvenilen yerel HTTPS sertifikasını ve servis ayarlarını kontrol edin.';
+    audit.recommendation = 'Öneri servisine erişilemedi';
+    message.textContent = 'Yapay zekâ önerisi şu anda alınamadı.';
   } finally {
     recommendButton.disabled = false;
     recommendButton.hidden = !message.textContent;
